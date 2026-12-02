@@ -5,6 +5,7 @@
 ### Fixed (review of the verified-write path, #27)
 
 - `ai_memory_write` with `tags` sent as a string stored one tag per character. Tags are now coerced: a string is one tag, and non-string items are dropped.
+- After a write timeout, the read-back checks tags, tier and pin as well as the body. A tags-, tier- or pin-only change whose write was lost used to look already written, so it was reported as `recovered_after_timeout` and never resent. The no-op skip and the read-back now share one rule, the one ai-memory itself uses.
 - The read before a write no longer counts toward the client's failure breaker, and does not reset it either. Against a down server each write used to record two failures, so the client paused on the second write of a turn.
 - A write that times out is resent only when the read-back gives a definite answer. When the read-back also fails, the original timeout is reported instead of spending another 10s on a resend. The worst case for a tool call drops from about 24s to about 14s.
 - Native-memory mirror workers get a shutdown join budget of one read plus one write (12s). The generic 5s slice could cut off a mirror write that was still in flight.

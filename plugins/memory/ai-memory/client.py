@@ -108,6 +108,24 @@ def _frontmatter(page: dict[str, Any] | None) -> dict[str, Any]:
     return frontmatter if isinstance(frontmatter, dict) else {}
 
 
+def _page_matches(page: dict[str, Any] | None, payload: dict[str, Any]) -> bool:
+    """Whether the live page already holds everything ``payload`` would write.
+
+    The same fields ai-memory compares before it skips a new version: body,
+    tags, tier and pin (crates/ai-memory-store/src/ops.rs:2314-2345). A body
+    match alone is not enough: a tags-only change would look already written.
+    """
+    if page is None:
+        return False
+    live = _frontmatter(page)
+    return (
+        _same_body(page.get("body"), payload.get("body"))
+        and list(live.get("tags") or []) == list(payload.get("tags") or [])
+        and str(live.get("tier") or _DEFAULT_TIER) == str(payload.get("tier") or _DEFAULT_TIER)
+        and (live.get("pinned") is True) == bool(payload.get("pinned"))
+    )
+
+
 def _same_body(left: Any, right: Any) -> bool:
     # The server re-emits the markdown file, which can change surrounding
     # whitespace; the content is what identifies a version.
@@ -358,24 +376,10 @@ class AiMemoryClient:
             raise ValueError("write_page requires both workspace and project")
         canonical = normalise_page_path(path)
         tag_list = _coerce_tags(tags)
-        tier_name = tier or _DEFAULT_TIER
 
         known, existing = self._read_quietly(canonical, workspace, project)
         live = _frontmatter(existing)
         pin = bool(pinned or _declares_pinned(body) or live.get("pinned") is True)
-
-        report: dict[str, Any] = {}
-        if known:
-            report["existed"] = existing is not None
-        if existing is not None:
-            report["previous_chars"] = len(str(existing.get("body") or ""))
-            if (
-                _same_body(existing.get("body"), body)
-                and list(live.get("tags") or []) == tag_list
-                and str(live.get("tier") or _DEFAULT_TIER) == tier_name
-                and (live.get("pinned") is True) == pin
-            ):
-                return {"ok": True, "path": canonical, "unchanged": True, **report}
 
         payload: dict[str, Any] = {
             "path": canonical,
@@ -389,6 +393,15 @@ class AiMemoryClient:
             payload["tier"] = tier
         if pin:
             payload["pinned"] = True
+
+        report: dict[str, Any] = {}
+        if known:
+            report["existed"] = existing is not None
+        if existing is not None:
+            report["previous_chars"] = len(str(existing.get("body") or ""))
+            if _page_matches(existing, payload):
+                return {"ok": True, "path": canonical, "unchanged": True, **report}
+
         result = self._post_write(payload)
         # The server echoes the path it stored (WritePageResponse,
         # crates/ai-memory-mcp/src/admin.rs:8878-8890); without an echo, the
@@ -405,7 +418,7 @@ class AiMemoryClient:
             known, landed = self._read_quietly(
                 payload["path"], payload["workspace"], payload["project"]
             )
-            if landed is not None and _same_body(landed.get("body"), payload["body"]):
+            if _page_matches(landed, payload):
                 log.warning("ai-memory write timed out after landing: %s", payload["path"])
                 # read-page has no page_id, so success is stated explicitly.
                 return {"ok": True, "path": payload["path"], "recovered_after_timeout": True}

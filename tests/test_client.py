@@ -762,3 +762,36 @@ def test_a_timeout_with_the_page_known_absent_is_resent_once() -> None:
     result = _wiki_client(wiki).write_page("x", "b", workspace="w", project="p")
     assert len(wiki.writes) == 2
     assert result["page_id"] == "p1"
+
+
+# --- #27 finding 1: the timeout read-back checks the whole page state ---
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "frontmatter"),
+    [
+        ({"tags": ["a", "b"]}, {"tags": ["a"]}),
+        ({"tier": "episodic"}, {}),
+        ({"pinned": True}, {}),
+    ],
+)
+def test_a_lost_metadata_only_write_is_resent(
+    kwargs: dict[str, Any], frontmatter: dict[str, object]
+) -> None:
+    """Same body, new tags/tier/pin, POST lost: the body match alone is not success."""
+    wiki = _FakeWiki(_page("same", **frontmatter))
+    wiki.timeouts = 1
+    result = _wiki_client(wiki).write_page("x", "same", workspace="w", project="p", **kwargs)
+    assert len(wiki.writes) == 2
+    assert "recovered_after_timeout" not in result
+    assert result["page_id"] == "p1"
+
+
+def test_a_landed_metadata_only_write_is_recovered() -> None:
+    wiki = _FakeWiki(_page("same", tags=["a"]))
+    wiki.timeouts = 1
+    wiki.land_on_timeout = True
+    result = _wiki_client(wiki).write_page("x", "same", tags=["a", "b"], workspace="w",
+                                           project="p")
+    assert len(wiki.writes) == 1
+    assert result["recovered_after_timeout"] is True
