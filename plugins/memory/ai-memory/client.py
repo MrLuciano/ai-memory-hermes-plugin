@@ -43,6 +43,15 @@ HANDOFF_TIMEOUT = 2.0
 # Session end carries no transcript (ai-memory stores only the lifecycle row),
 # so it gets the write budget instead of the 0.5s turn-hook budget.
 SESSION_END_TIMEOUT = 10.0
+# The pre-compact checkpoint carries only the session id, and ai-memory answers
+# POST /hook with 202 before it processes anything
+# (crates/ai-memory-hooks/src/router.rs:3 and :1153-1165), so the round trip is
+# the acknowledgement alone. HOOK_TIMEOUT's 0.5s is tuned for events that fire
+# every turn; a compaction is rare and its checkpoint is the only one a long
+# session gets before the context is rewritten, so it gets a wider margin. It
+# stays well inside the provider's 5s generic shutdown join slice, and a
+# delivery that still fails is spooled like any other hook event.
+PRE_COMPACT_TIMEOUT = 2.0
 # A local server that is down fails every call immediately; after this many
 # consecutive transport failures the client pauses instead of paying a timeout
 # on every turn. ``last_failure()`` explains the pause.

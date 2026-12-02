@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `on_pre_compress` sends ai-memory's `pre-compact` hook event before Hermes compacts the context. Long-running sessions compact several times and rarely reach `session-end`, so their work never reached the wiki; the server now checkpoints `sessions/<id>.md` at every compaction without ending the session or writing a handoff. The payload is the session id only, because ai-memory 3.6.7 reads no transcript from a PreCompact body. The call has its own 2s timeout (`PRE_COMPACT_TIMEOUT`), runs on a tracked background worker, returns `""` (nothing is added to the summary prompt), is skipped without a write scope or in cron/subagent runs, and a failed delivery is spooled like any other hook event. The checkpoint goes to the session being compacted: Hermes rotates the id only afterwards, through `on_session_switch`, which the provider already follows. Ported from the fork by EmanuelNog (`9f05e8a`), with the payload reduced to what the server reads.
+
 ### Tests
 
 - Covered the CLI and hook-spool error paths that the suite never reached: `config-set` reporting a skipped key, `link` against an existing directory or an OS refusal, `update` with a failed download, an archive without the plugin, a local or symlinked install, a misplaced install, a restored (secret-stripped or unparseable) backup config and a failed verification; and a spool that cannot create its directory, fails mid-write, holds malformed or foreign entries, hits the item or byte cap, or cannot rewrite an attempt count. Coverage is back above the `fail_under = 89` gate, which `uv run pytest --cov=plugins` was failing.

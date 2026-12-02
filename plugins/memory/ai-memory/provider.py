@@ -15,7 +15,7 @@ from typing import Any
 # shadow a host module of the same name. See __init__.py for the rationale.
 try:
     from . import spool as hook_spool
-    from .client import SESSION_END_TIMEOUT, AiMemoryClient
+    from .client import PRE_COMPACT_TIMEOUT, SESSION_END_TIMEOUT, AiMemoryClient
     from .config import (
         AiMemoryConfig,
         explicit_scope_keys,
@@ -27,7 +27,11 @@ try:
     )
 except ImportError:  # pragma: no cover - exercised by the standalone path
     import spool as hook_spool  # type: ignore[no-redef]
-    from client import SESSION_END_TIMEOUT, AiMemoryClient  # type: ignore[no-redef]
+    from client import (  # type: ignore[no-redef]
+        PRE_COMPACT_TIMEOUT,
+        SESSION_END_TIMEOUT,
+        AiMemoryClient,
+    )
     from config import (  # type: ignore[no-redef]
         AiMemoryConfig,
         explicit_scope_keys,
@@ -787,6 +791,64 @@ class AiMemoryProvider(MemoryProvider):
         self._spawn_worker(
             _do, name="ai-memory-session-end", join_budget=_SESSION_END_JOIN_TIMEOUT
         )
+
+    def on_pre_compress(self, messages: list[dict[str, Any]], **kwargs: Any) -> str:
+        """Checkpoint the session into the wiki before Hermes compacts its context.
+
+        Long-running sessions compact several times and rarely reach
+        ``on_session_end``, so without this their work never reached
+        ``sessions/<id>.md``. ai-memory's ``pre-compact`` event rebuilds that
+        page from the observations it already holds and queues the LLM
+        checkpoint, without ending the session or writing a handoff
+        (crates/ai-memory-hooks/src/router.rs:6055-6118).
+
+        The payload is the session id only. The server reads no transcript
+        from a PreCompact body: ``best_body_excerpt`` has no arm for it
+        (crates/ai-memory-hooks/src/payload.rs:1720-1775), and the one field it
+        does inspect is a subagent marker (``body_is_subagent``,
+        payload.rs:331), which a primary Hermes session must not send. Posting
+        ``messages`` would only make the request large enough to miss its
+        timeout and be spooled.
+
+        Hermes calls this BEFORE compression, while the old session id is still
+        bound (agent/conversation_compression.py:2833), and rotates the id
+        afterwards through ``on_session_switch(reason="compression")``
+        (conversation_compression.py:3328-3332), which this provider already
+        follows. The checkpoint therefore goes to the session whose context is
+        being discarded, which is the one that needs it.
+
+        Hermes also calls this hook in subagent forks
+        (agent/memory_manager.py:288-292). This provider stays a best-effort
+        v1 provider (``pre_compress_checkpoint_api_version`` is inherited as 1):
+        the send is fire-and-forget, so returning would not prove a durable
+        checkpoint, and non-primary runs keep writing nothing, as everywhere
+        else in this class.
+
+        Returns ``""``: nothing is added to the summarisation prompt.
+        """
+        context = self._snapshot()
+        if not self._has_write_scope(context):
+            return ""
+        sid, ws, proj, cwd = (
+            context.session_id, context.workspace, context.project, context.cwd
+        )
+
+        def _do() -> None:
+            try:
+                context.client.send_hook(
+                    event="pre-compact",
+                    session_id=sid,
+                    payload={"session_id": sid},
+                    workspace=ws,
+                    project=proj,
+                    cwd=cwd,
+                    timeout=PRE_COMPACT_TIMEOUT,
+                )
+            except Exception:
+                log.warning("ai-memory on_pre_compress failed", exc_info=True)
+
+        self._spawn_worker(_do, name="ai-memory-pre-compact")
+        return ""
 
     # Hermes announces add|replace|remove (and patch, which it rewrites to
     # replace before the provider sees it); write and

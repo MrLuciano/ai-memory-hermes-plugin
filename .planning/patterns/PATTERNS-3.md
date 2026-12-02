@@ -93,8 +93,8 @@ class MemoryProvider(ABC):
         ...
 
     def on_turn_start(self, ...) -> None:                        # 🟡 Not implemented — optional
-    def on_session_switch(self, ...) -> None:                     # 🟡 Not implemented — optional
-    def on_pre_compress(self, ...) -> str:                       # 🟡 Not implemented — optional
+    def on_session_switch(self, ...) -> None:                     # ✅ Implemented — rebinds the session id
+    def on_pre_compress(self, ...) -> str:                       # ✅ Implemented — `pre-compact` checkpoint
     def on_delegation(self, ...) -> None:                         # 🟡 Not implemented — optional
     def backup_paths(self) -> List[str]:                         # 🟡 Not implemented — optional
 ```

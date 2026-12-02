@@ -60,6 +60,7 @@ Hermes Agent → MemoryProvider ABC → AiMemoryProvider → AiMemoryClient → 
 | `recall_status()` | Hit count of the last `prefetch`, for the recall indicator | Sync |
 | `sync_turn(user, assistant)` | `POST /hook?event=user-prompt-submit` | Background worker |
 | `on_session_end(messages)` | `POST /hook?event=session-end` (session id only) | Background worker |
+| `on_pre_compress(messages)` | `POST /hook?event=pre-compact` (session id only); checkpoints `sessions/<id>.md` without ending the session, returns `""` | Background worker |
 | `on_memory_write(action, target, content)` | `POST /admin/write-page` for `add` / `replace` | Background worker (async) |
 | `handle_tool_call(name, args)` | Routes to search/write/status | Sync |
 

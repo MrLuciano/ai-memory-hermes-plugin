@@ -632,3 +632,117 @@ def test_mirror_native_memory_is_read_from_the_config_file(tmp_path: Path) -> No
     # An absent key keeps the default.
     (tmp_path / "ai-memory.json").write_text("{}")
     assert load_config(str(tmp_path)).mirror_native_memory == "both"
+
+
+# --- on_pre_compress: checkpoint before Hermes compacts the context ---
+
+
+def test_on_pre_compress_sends_a_pre_compact_checkpoint(provider: AiMemoryProvider) -> None:
+    from client import PRE_COMPACT_TIMEOUT
+
+    provider.session_id = "sess-long"
+    provider._cwd = "/repo"
+    messages = [{"role": "user", "content": "secret plan"}, {"role": "assistant", "content": "ok"}]
+
+    result = provider.on_pre_compress(messages)
+    provider.shutdown()
+
+    # Nothing is added to Hermes' summarisation prompt.
+    assert result == ""
+    provider._client.send_hook.assert_called_once()
+    call = provider._client.send_hook.call_args.kwargs
+    assert call["event"] == "pre-compact"
+    assert call["session_id"] == "sess-long"
+    # ai-memory reads no transcript from a PreCompact body, so none is sent.
+    assert call["payload"] == {"session_id": "sess-long"}
+    assert "secret plan" not in json.dumps(call)
+    assert call["workspace"] == "hermes"
+    assert call["project"] == "hermes-test"
+    assert call["cwd"] == "/repo"
+    assert call["timeout"] == PRE_COMPACT_TIMEOUT
+
+
+def test_on_pre_compress_accepts_hermes_keywords(provider: AiMemoryProvider) -> None:
+    """A v2-aware host may pass require_checkpoint; it must not raise TypeError."""
+    assert provider.on_pre_compress([], require_checkpoint=False) == ""
+    provider.shutdown()
+    provider._client.send_hook.assert_called_once()
+
+
+def test_on_pre_compress_without_a_write_scope_sends_nothing(
+    provider: AiMemoryProvider,
+) -> None:
+    provider._scope_known = False
+    assert provider.on_pre_compress([{"role": "user", "content": "x"}]) == ""
+    provider.shutdown()
+    provider._client.send_hook.assert_not_called()
+
+
+def test_on_pre_compress_after_a_primary_initialize_sends(provider: AiMemoryProvider) -> None:
+    """Control for the non-primary test below: the same setup does write when primary."""
+    provider.initialize("sess-main", hermes_home="", agent_context="primary")
+    provider.on_pre_compress([])
+    provider.shutdown()
+    provider._client.send_hook.assert_called_once()
+
+
+@pytest.mark.parametrize("agent_context", ["cron", "subagent", "flush"])
+def test_on_pre_compress_in_a_non_primary_run_sends_nothing(
+    provider: AiMemoryProvider, agent_context: str
+) -> None:
+    """Hermes calls this hook in forks too (memory_manager.py:288-292); they write nothing."""
+    provider.initialize("sess-fork", hermes_home="", agent_context=agent_context)
+    assert provider.on_pre_compress([{"role": "user", "content": "x"}]) == ""
+    provider.shutdown()
+    provider._client.send_hook.assert_not_called()
+
+
+def test_on_pre_compress_swallows_a_client_error(provider: AiMemoryProvider) -> None:
+    provider._client.send_hook.side_effect = RuntimeError("boom")
+    assert provider.on_pre_compress([]) == ""
+    provider.shutdown()
+    provider._client.send_hook.assert_called_once()
+
+
+def test_on_pre_compress_spools_a_failed_delivery(tmp_path: Path) -> None:
+    """An undeliverable checkpoint is kept on disk like any other hook event."""
+    import httpx
+    import spool
+    from client import AiMemoryClient
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    cfg = AiMemoryConfig(
+        server_url="http://x:49374", workspace="hermes", project="hermes-test"
+    )
+    p = AiMemoryProvider(config=cfg)
+    client = AiMemoryClient(cfg)
+    client._transport = httpx.MockTransport(refuse)
+    p._client = client
+    p._hermes_home = str(tmp_path)
+    p._configure_spool(client)
+    p.session_id = "sess-offline"
+
+    assert p.on_pre_compress([]) == ""
+    p.shutdown()
+
+    files = list(spool.spool_dir(str(tmp_path)).glob("*.json"))
+    assert len(files) == 1
+    entry = json.loads(files[0].read_text())
+    assert "event=pre-compact" in entry["url"]
+    assert "session_id=sess-offline" in entry["url"]
+    assert entry["body"] == {"session_id": "sess-offline"}
+
+
+def test_pre_compress_checkpoints_the_session_being_compacted(
+    provider: AiMemoryProvider,
+) -> None:
+    """Hermes rotates the id only after on_pre_compress; the old id gets the checkpoint."""
+    provider.session_id = "sess-before"
+    provider.on_pre_compress([])
+    provider.on_session_switch("sess-after", parent_session_id="sess-before", reason="compression")
+    provider.shutdown()
+
+    assert provider._client.send_hook.call_args.kwargs["session_id"] == "sess-before"
+    assert provider.session_id == "sess-after"
