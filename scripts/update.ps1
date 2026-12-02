@@ -7,10 +7,19 @@
 #   -DryRun         Show what would be done without making changes
 #   -Yes            Skip confirmation prompts
 #   -FromLocal      Update from local repo instead of GitHub
+#   -Ref TAG        Update to release TAG (default: the latest release)
+#   -InsecureSkipVerify  Allow REPO_TARBALL_URL without REPO_SHA256
+#
+# Env vars:
+#   AI_MEMORY_PLUGIN_REF  Release tag to update to (same as -Ref)
+#   REPO_TARBALL_URL      Override the download URL (https only; needs REPO_SHA256)
+#   REPO_SHA256           Expected sha256 of the REPO_TARBALL_URL archive
 param(
     [switch]$DryRun,
     [switch]$Yes,
-    [switch]$FromLocal
+    [switch]$FromLocal,
+    [string]$Ref = "",
+    [switch]$InsecureSkipVerify
 )
 
 $ErrorActionPreference = "Stop"
@@ -21,7 +30,8 @@ $Script:DoDryRun = $DryRun -or ($env:DRY_RUN -eq "true")
 $Script:DoYes = $Yes -or ($env:FORCE -eq "true")
 $UpdateFromLocal = if ($env:UPDATE_FROM_LOCAL) { $env:UPDATE_FROM_LOCAL } else { $FromLocal.ToString().ToLower() }
 
-$RepoTarballUrl = if ($env:REPO_TARBALL_URL) { $env:REPO_TARBALL_URL } else { "https://github.com/MrLuciano/ai-memory-hermes-plugin/archive/refs/heads/main.zip" }
+$Script:PluginRef = if ($Ref) { $Ref } elseif ($env:AI_MEMORY_PLUGIN_REF) { $env:AI_MEMORY_PLUGIN_REF } else { "latest" }
+$Script:InsecureSkipVerify = [bool]$InsecureSkipVerify
 
 # --- Helper functions ---
 function Write-Info  { param([string]$Msg) Write-Host "  $Msg" -ForegroundColor Cyan }
@@ -67,6 +77,101 @@ function Confirm-Action {
     Write-Host "  To skip this prompt, pass -Yes or set FORCE=true."
     Write-Host "  Proceeding with update..."
     return $true
+}
+
+# --- Verified download ---
+# The plugin comes from a GitHub *release*, not from the main branch: the
+# release workflow publishes ai-memory-hermes-plugin.zip with a SHA256SUMS
+# file, and the archive is checked against it before anything is unpacked.
+# The checksum proves the download is the file the release published; it
+# cannot protect against a compromised repository account.
+$RepoReleases = "https://github.com/MrLuciano/ai-memory-hermes-plugin/releases"
+$ReleaseAsset = "ai-memory-hermes-plugin.zip"
+
+function Get-ReleaseUrl {
+    param([string]$Name)
+    if ($Script:PluginRef -eq "latest") { return "$RepoReleases/latest/download/$Name" }
+    return "$RepoReleases/download/$($Script:PluginRef)/$Name"
+}
+
+# Download, verify and unpack the plugin into "$Dest\src". Returns $true on success.
+function Get-VerifiedPlugin {
+    param([string]$Dest)
+    $archive = Join-Path $Dest "plugin.zip"
+    if ($env:REPO_TARBALL_URL) {
+        if (-not $env:REPO_TARBALL_URL.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase)) {
+            Write-Err "REPO_TARBALL_URL must be an https:// URL."
+            return $false
+        }
+        $url = $env:REPO_TARBALL_URL
+        $expected = "$env:REPO_SHA256".Trim()
+        if (-not $expected -and -not $Script:InsecureSkipVerify) {
+            Write-Err "REPO_TARBALL_URL needs REPO_SHA256=<sha256 of the archive>,"
+            Write-Err "or -InsecureSkipVerify to install it unchecked."
+            return $false
+        }
+    }
+    else {
+        $url = Get-ReleaseUrl $ReleaseAsset
+        $sumsFile = Join-Path $Dest "SHA256SUMS"
+        try {
+            Invoke-WebRequest -Uri (Get-ReleaseUrl "SHA256SUMS") -OutFile $sumsFile -UseBasicParsing
+        }
+        catch {
+            Write-Err "could not download SHA256SUMS for release '$($Script:PluginRef)': $_"
+            return $false
+        }
+        $expected = ""
+        foreach ($line in Get-Content -LiteralPath $sumsFile) {
+            $parts = @($line.Trim() -split '\s+')
+            if ($parts.Count -eq 2 -and $parts[1].TrimStart('*') -eq $ReleaseAsset) {
+                $expected = $parts[0]
+                break
+            }
+        }
+        if (-not $expected) {
+            Write-Err "SHA256SUMS lists no checksum for $ReleaseAsset."
+            return $false
+        }
+    }
+    Write-Info "Downloading: $url"
+    try {
+        Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing
+    }
+    catch {
+        Write-Err "download failed: $url ($_)"
+        return $false
+    }
+    if ($expected) {
+        $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -ne $expected.ToLowerInvariant()) {
+            Write-Err "checksum mismatch for $url"
+            Write-Err "  expected $expected"
+            Write-Err "  got      $actual"
+            return $false
+        }
+        Write-Info "Verified:    sha256 $actual"
+    }
+    else {
+        Write-Warn "installing an UNVERIFIED archive (-InsecureSkipVerify)."
+    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, (Join-Path $Dest "src"))
+    return $true
+}
+
+# Remove the installed plugin path. A junction or symlink is removed as a
+# link: Remove-Item -Recurse on a junction deletes the TARGET's contents
+# under Windows PowerShell 5.1 - the user's checkout, for a local install.
+function Remove-PluginPath {
+    param([string]$Path)
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        $item.Delete()
+    }
+    else {
+        Remove-Item -LiteralPath $Path -Recurse -Force
+    }
 }
 
 # --- Pre-flight checks ---
@@ -128,7 +233,7 @@ function Invoke-Preflight {
         Write-Info "Source:        $localSrc (local repo)"
     }
     else {
-        Write-Info "Source:        $RepoTarballUrl (GitHub)"
+        Write-Info "Source:        $(if ($env:REPO_TARBALL_URL) { $env:REPO_TARBALL_URL } else { "GitHub release $($Script:PluginRef)" }) (verified download)"
     }
 
     # 6. Hermes CLI
@@ -182,7 +287,7 @@ if ($Script:DoDryRun) {
 Invoke-Preflight
 
 # Source label for display
-$sourceLabel = if ($UpdateFromLocal -eq "true") { "local repo" } else { "GitHub ($RepoTarballUrl)" }
+$sourceLabel = if ($UpdateFromLocal -eq "true") { "local repo" } elseif ($env:REPO_TARBALL_URL) { $env:REPO_TARBALL_URL } else { "GitHub release $($Script:PluginRef)" }
 
 # Show planned actions
 Write-Host ""
@@ -239,20 +344,18 @@ if ($UpdateFromLocal -eq "true") {
 }
 else {
     $downloadDir = Join-Path ([System.IO.Path]::GetTempPath()) ([System.Guid]::NewGuid().ToString())
-    Write-Info "Downloading from $RepoTarballUrl ..."
     if ($Script:DoDryRun) {
-        Write-Info "[DRY RUN] Would download from $RepoTarballUrl"
-        $pluginSrc = Join-Path $downloadDir "ai-memory-hermes-plugin-main\plugins\memory\ai-memory"
+        Write-Info "[DRY RUN] Would download and verify release '$($Script:PluginRef)'"
+        $pluginSrc = Join-Path $downloadDir "src\ai-memory-hermes-plugin\plugins\memory\ai-memory"
     }
     else {
         $null = New-Item -ItemType Directory -Force -Path $downloadDir
-        $tarball = Join-Path $downloadDir "repo.zip"
-        Invoke-WebRequest -Uri $RepoTarballUrl -OutFile $tarball -UseBasicParsing
+        if (-not (Get-VerifiedPlugin $downloadDir)) {
+            Remove-Item -Recurse -Force $downloadDir -ErrorAction SilentlyContinue
+            exit 1
+        }
 
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-        [System.IO.Compression.ZipFile]::ExtractToDirectory($tarball, $downloadDir)
-
-        $pluginSrc = Join-Path (Get-ArchiveRoot $downloadDir) "plugins\memory\ai-memory"
+        $pluginSrc = Join-Path (Get-ArchiveRoot (Join-Path $downloadDir "src")) "plugins\memory\ai-memory"
         if (-not (Test-Path (Join-Path $pluginSrc "__init__.py"))) {
             Write-Err "downloaded plugin source not found at $pluginSrc"
             Remove-Item -Recurse -Force $downloadDir -ErrorAction SilentlyContinue

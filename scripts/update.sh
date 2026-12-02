@@ -5,46 +5,57 @@
 # to update from a cloned repository instead (preserves the symlink install).
 #
 # Options:
-#   --dry-run   Show what would be done without making changes
-#   --yes, -y   Skip confirmation prompts
+#   --dry-run                 Show what would be done without making changes
+#   --yes, -y                 Skip confirmation prompts
+#   --ref=TAG                 Update to release TAG (default: the latest release)
+#   --insecure-skip-verify    Allow REPO_TARBALL_URL without REPO_SHA256
 #
 # Env vars:
 #   FORCE=true            Skip confirmation prompts (same as --yes)
 #   UPDATE_FROM_LOCAL     Set to "true" to update from local repo instead of GitHub
 #   HERMES_HOME           Hermes profile directory (default: ~/.hermes)
 #   AI_MEMORY_SERVER_URL  Server URL for pre-flight check (default: http://127.0.0.1:49374)
-#   REPO_TARBALL_URL      Override GitHub tarball URL
+#   AI_MEMORY_PLUGIN_REF  Release tag to update to (same as --ref)
+#   REPO_TARBALL_URL      Override the download URL (https only; needs REPO_SHA256)
+#   REPO_SHA256           Expected sha256 of the REPO_TARBALL_URL archive
 set -euo pipefail
 
 # --- Flag parsing ---
 DRY_RUN=false
 YES=false
 FORCE="${FORCE:-false}"
+PLUGIN_REF="${AI_MEMORY_PLUGIN_REF:-latest}"
+INSECURE_SKIP_VERIFY=false
 
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=true ;;
     --yes|-y)  YES=true ;;
+    --ref=*)   PLUGIN_REF="${arg#--ref=}" ;;
+    --insecure-skip-verify) INSECURE_SKIP_VERIFY=true ;;
     --help|-h)
-      echo "Usage: $0 [--dry-run] [--yes]"
+      echo "Usage: $0 [--dry-run] [--yes] [--ref=TAG] [--insecure-skip-verify]"
       echo ""
       echo "Options:"
       echo "  --dry-run   Show what would be done without making changes"
       echo "  --yes, -y   Skip confirmation prompts"
+      echo "  --ref=TAG   Update to release TAG (default: the latest release)"
+      echo "  --insecure-skip-verify  Allow REPO_TARBALL_URL without REPO_SHA256"
       echo ""
       echo "Env vars:"
       echo "  FORCE=true            Skip confirmation prompts"
       echo "  UPDATE_FROM_LOCAL     Set to 'true' to update from local repo"
       echo "  HERMES_HOME           Hermes profile directory (default: ~/.hermes)"
       echo "  AI_MEMORY_SERVER_URL  Server URL for pre-flight check"
-      echo "  REPO_TARBALL_URL      Override GitHub tarball URL"
+      echo "  AI_MEMORY_PLUGIN_REF  Release tag to update to (same as --ref)"
+      echo "  REPO_TARBALL_URL      Override the download URL (https; needs REPO_SHA256)"
+      echo "  REPO_SHA256           Expected sha256 of that archive"
       exit 0
       ;;
   esac
 done
 
 AI_MEMORY_SERVER_URL="${AI_MEMORY_SERVER_URL:-http://127.0.0.1:49374}"
-REPO_TARBALL_URL="${REPO_TARBALL_URL:-https://github.com/MrLuciano/ai-memory-hermes-plugin/archive/refs/heads/main.tar.gz}"
 UPDATE_FROM_LOCAL="${UPDATE_FROM_LOCAL:-false}"
 
 HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
@@ -85,6 +96,81 @@ confirm() {
     [yY][eE][sS]|[yY]) return 0 ;;
     *) echo "  Aborted."; exit 1 ;;
   esac
+}
+
+# --- Verified download ---
+# The plugin comes from a GitHub *release*, not from the main branch: the
+# release workflow publishes ai-memory-hermes-plugin.tar.gz with a SHA256SUMS
+# file, and the archive is checked against it before anything is unpacked.
+# The checksum proves the download is the file the release published; it
+# cannot protect against a compromised repository account.
+REPO_RELEASES="https://github.com/MrLuciano/ai-memory-hermes-plugin/releases"
+RELEASE_ASSET="ai-memory-hermes-plugin.tar.gz"
+
+release_url() {
+  if [ "$PLUGIN_REF" = "latest" ]; then
+    echo "$REPO_RELEASES/latest/download/$1"
+  else
+    echo "$REPO_RELEASES/download/$PLUGIN_REF/$1"
+  fi
+}
+
+sha256_of() {
+  if command -v sha256sum &>/dev/null; then
+    sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum &>/dev/null; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    err "sha256sum or shasum is required to verify the download."
+    return 1
+  fi
+}
+
+# Download, verify and unpack the plugin source into $1.
+download_plugin() {
+  local dest="$1" archive="$1/plugin.tar.gz" url expected actual
+  if [ -n "${REPO_TARBALL_URL:-}" ]; then
+    case "$REPO_TARBALL_URL" in
+      https://*) ;;
+      *) err "REPO_TARBALL_URL must be an https:// URL."; return 1 ;;
+    esac
+    url="$REPO_TARBALL_URL"
+    expected="${REPO_SHA256:-}"
+    if [ -z "$expected" ] && [ "$INSECURE_SKIP_VERIFY" != "true" ]; then
+      err "REPO_TARBALL_URL needs REPO_SHA256=<sha256 of the archive>,"
+      err "or --insecure-skip-verify to install it unchecked."
+      return 1
+    fi
+  else
+    url="$(release_url "$RELEASE_ASSET")"
+    if ! curl -fsSL "$(release_url SHA256SUMS)" -o "$dest/SHA256SUMS"; then
+      err "could not download SHA256SUMS for release '$PLUGIN_REF'."
+      return 1
+    fi
+    expected="$(awk -v f="$RELEASE_ASSET" '$2 == f || $2 == "*" f {print $1; exit}' "$dest/SHA256SUMS")"
+    if [ -z "$expected" ]; then
+      err "SHA256SUMS lists no checksum for $RELEASE_ASSET."
+      return 1
+    fi
+  fi
+  info "Downloading: $url"
+  if ! curl -fsSL "$url" -o "$archive"; then
+    err "download failed: $url"
+    return 1
+  fi
+  if [ -n "$expected" ]; then
+    actual="$(sha256_of "$archive")" || return 1
+    if [ "$(echo "$actual" | tr 'A-F' 'a-f')" != "$(echo "$expected" | tr 'A-F' 'a-f')" ]; then
+      err "checksum mismatch for $url"
+      err "  expected $expected"
+      err "  got      $actual"
+      return 1
+    fi
+    info "Verified:    sha256 $actual"
+  else
+    warn "installing an UNVERIFIED archive (--insecure-skip-verify)."
+  fi
+  tar -xzf "$archive" -C "$dest" --strip-components=1
 }
 
 # --- Pre-flight checks ---
@@ -144,7 +230,7 @@ preflight() {
     fi
     info "Source:        $local_src (local repo)"
   else
-    info "Source:        $REPO_TARBALL_URL (GitHub)"
+    info "Source:        ${REPO_TARBALL_URL:-GitHub release $PLUGIN_REF} (verified download)"
   fi
 
   # 6. Hermes CLI
@@ -187,7 +273,7 @@ preflight
 if [ "$UPDATE_FROM_LOCAL" = "true" ]; then
   SOURCE_LABEL="local repo"
 else
-  SOURCE_LABEL="GitHub ($REPO_TARBALL_URL)"
+  SOURCE_LABEL="${REPO_TARBALL_URL:-GitHub release $PLUGIN_REF}"
 fi
 
 # Show planned actions
@@ -228,6 +314,11 @@ fi
 # Resolve source
 PLUGIN_SRC=""
 DOWNLOAD_DIR=""
+# The download is removed however the script exits, a failure included.
+cleanup_download() {
+  if [ -n "$DOWNLOAD_DIR" ]; then rm -rf "$DOWNLOAD_DIR"; fi
+}
+trap cleanup_download EXIT
 if [ "$UPDATE_FROM_LOCAL" = "true" ]; then
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
@@ -243,16 +334,16 @@ else
     exit 1
   fi
   DOWNLOAD_DIR="$(mktemp -d)"
-  info "Downloading from $REPO_TARBALL_URL ..."
   if [ "$DRY_RUN" = "true" ]; then
-    info "[DRY RUN] Would download from $REPO_TARBALL_URL"
+    info "[DRY RUN] Would download and verify release '$PLUGIN_REF'"
     PLUGIN_SRC="$DOWNLOAD_DIR/plugins/memory/ai-memory"
   else
-    curl -fsSL "$REPO_TARBALL_URL" | tar -xz -C "$DOWNLOAD_DIR" --strip-components=1
+    if ! download_plugin "$DOWNLOAD_DIR"; then
+      exit 1
+    fi
     PLUGIN_SRC="$DOWNLOAD_DIR/plugins/memory/ai-memory"
     if [ ! -f "$PLUGIN_SRC/__init__.py" ]; then
       err "downloaded plugin source not found at $PLUGIN_SRC"
-      rm -rf "$DOWNLOAD_DIR"
       exit 1
     fi
   fi

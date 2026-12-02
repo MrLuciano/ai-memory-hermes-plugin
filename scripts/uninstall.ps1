@@ -1,4 +1,4 @@
-# uninstall.ps1 — Remove the ai-memory Hermes plugin on Windows
+﻿# uninstall.ps1 — Remove the ai-memory Hermes plugin on Windows
 #
 # Removes the plugin from $HERMES_HOME\plugins\ai-memory. The ai-memory.json
 # config file is kept unless -RemoveConfig is passed.
@@ -54,6 +54,20 @@ function Confirm-Action {
     Write-Host "  To skip this prompt, pass -Yes or set FORCE=true."
     Write-Host "  Proceeding with uninstall..."
     return $true
+}
+
+# Remove the installed plugin path. A junction or symlink is removed as a
+# link: Remove-Item -Recurse on a junction deletes the TARGET's contents
+# under Windows PowerShell 5.1 - the user's checkout, for a local install.
+function Remove-PluginPath {
+    param([string]$Path)
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        $item.Delete()
+    }
+    else {
+        Remove-Item -LiteralPath $Path -Recurse -Force
+    }
 }
 
 # --- Pre-flight checks ---
@@ -198,7 +212,7 @@ Write-Host "==> Uninstalling" -ForegroundColor Cyan
 # Remove plugin directory, junction, or symlink
 if (Test-Path $PluginDir) {
     Invoke-OrDryRun -Description "Remove $PluginDir" -Action {
-        Remove-Item -Recurse -Force $PluginDir
+        Remove-PluginPath $PluginDir
     }
     Write-Info "Removed: $PluginDir"
 }

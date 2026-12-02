@@ -1,0 +1,51 @@
+# Publish the plugin archives and their SHA256SUMS on every GitHub release.
+#
+# The install and update scripts (and `hermes ai-memory update`) download
+# ai-memory-hermes-plugin.tar.gz / .zip from a release and refuse them unless
+# their sha256 matches the release's SHA256SUMS. The archives are built with
+# `git archive` from the release tag, so they hold exactly the tagged tree.
+#
+# Run it by hand (workflow_dispatch) to add the assets to an existing release.
+name: Release assets
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build the assets for (e.g. v0.3.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  assets:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build the archives and SHA256SUMS
+        run: |
+          set -euo pipefail
+          git rev-parse --verify "refs/tags/${TAG}^{commit}" >/dev/null
+          mkdir dist
+          git archive --format=tar.gz --prefix=ai-memory-hermes-plugin/ \
+            -o dist/ai-memory-hermes-plugin.tar.gz "$TAG"
+          git archive --format=zip --prefix=ai-memory-hermes-plugin/ \
+            -o dist/ai-memory-hermes-plugin.zip "$TAG"
+          (cd dist && sha256sum ai-memory-hermes-plugin.tar.gz ai-memory-hermes-plugin.zip > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$TAG" dist/ai-memory-hermes-plugin.tar.gz \
+            dist/ai-memory-hermes-plugin.zip dist/SHA256SUMS \
+            --clobber --repo "$GITHUB_REPOSITORY"

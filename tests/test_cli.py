@@ -224,15 +224,26 @@ def test_cmd_link_already_linked(capsys: pytest.CaptureFixture[str], tmp_path: P
 
 
 def _build_fake_tarball(dest: Path, plugin_dir: Path) -> None:
-    """Create a zip archive that mimics the GitHub source tarball layout."""
+    """Create a zip archive with the release asset's layout."""
     import zipfile
 
-    prefix = "ai-memory-hermes-plugin-main/plugins/memory/ai-memory"
+    prefix = "ai-memory-hermes-plugin/plugins/memory/ai-memory"
     with zipfile.ZipFile(dest, "w") as zf:
         for file in plugin_dir.rglob("*"):
             if file.is_file():
                 arc_name = f"{prefix}/{file.relative_to(plugin_dir)}"
                 zf.write(file, arc_name)
+
+
+def _serve_release(archive: Path, url: str, dest: str) -> None:
+    """Answer a release download: SHA256SUMS for the archive, or the archive."""
+    import hashlib
+
+    if url.endswith("/SHA256SUMS"):
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        Path(dest).write_text(f"{digest}  ai-memory-hermes-plugin.zip\n")
+    else:
+        shutil.copy(str(archive), dest)
 
 
 def test_cmd_update_registers_update_subcommand() -> None:
@@ -275,7 +286,7 @@ def test_cmd_update_from_github_preserves_config(
     _build_fake_tarball(tarball, source_plugin)
 
     def fake_urlretrieve(url: str, dest: str) -> None:
-        shutil.copy(str(tarball), dest)
+        _serve_release(tarball, url, dest)
 
     with patch("cli.urllib.request.urlretrieve", side_effect=fake_urlretrieve):
         args = argparse.Namespace(hermes_home=str(hermes_home))
@@ -308,7 +319,7 @@ def test_cmd_update_creates_default_config(
     _build_fake_tarball(tarball, source_plugin)
 
     def fake_urlretrieve(url: str, dest: str) -> None:
-        shutil.copy(str(tarball), dest)
+        _serve_release(tarball, url, dest)
 
     with patch("cli.urllib.request.urlretrieve", side_effect=fake_urlretrieve):
         args = argparse.Namespace(hermes_home=str(hermes_home))
@@ -346,7 +357,7 @@ def test_cmd_update_lists_multiple_backups(
     _build_fake_tarball(tarball, source_plugin)
 
     def fake_urlretrieve(url: str, dest: str) -> None:
-        shutil.copy(str(tarball), dest)
+        _serve_release(tarball, url, dest)
 
     with patch("cli.urllib.request.urlretrieve", side_effect=fake_urlretrieve):
         args = argparse.Namespace(hermes_home=str(hermes_home))
@@ -415,7 +426,7 @@ def _serve_tarball(tmp_path: Path, files: dict[str, str]) -> Callable[[str, str]
     _build_fake_tarball(tarball, source_plugin)
 
     def fake_urlretrieve(url: str, dest: str) -> None:
-        shutil.copy(str(tarball), dest)
+        _serve_release(tarball, url, dest)
 
     return fake_urlretrieve
 
@@ -504,7 +515,8 @@ def test_cmd_update_reports_a_failed_download(
         cmd_update(argparse.Namespace(hermes_home=str(hermes_home)))
 
     out = capsys.readouterr().out
-    assert "failed to download update: offline" in out
+    assert "failed to download update" in out
+    assert "offline" in out
     # Nothing was touched: the install and its contents are as they were.
     assert (plugin_dir / "__init__.py").read_text() == "# old"
     assert not (hermes_home / ".ai-memory-backups").exists()
@@ -769,8 +781,11 @@ def test_cmd_update_reports_a_bad_zip_and_cleans_up(
     scratch.mkdir()
     monkeypatch.setattr("cli.tempfile.mkdtemp", lambda: str(scratch))
 
+    bad = tmp_path / "bad.zip"
+    bad.write_bytes(b"not a zip")
+
     def fake_urlretrieve(url: str, dest: str) -> None:
-        Path(dest).write_bytes(b"not a zip")
+        _serve_release(bad, url, dest)
 
     with patch("cli.urllib.request.urlretrieve", side_effect=fake_urlretrieve):
         cmd_update(argparse.Namespace(hermes_home=str(tmp_path)))
@@ -778,4 +793,121 @@ def test_cmd_update_reports_a_bad_zip_and_cleans_up(
     assert "not a valid zip" in out
     assert not scratch.exists()
     assert (plugin_dir / "__init__.py").read_text() == "# old"
+
+
+# --- S3 (#30): verified release downloads ---
+
+
+def _release_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, Path, list[str]]:
+    monkeypatch.delenv("UPDATE_FROM_LOCAL", raising=False)
+    monkeypatch.delenv("REPO_TARBALL_URL", raising=False)
+    monkeypatch.delenv("AI_MEMORY_PLUGIN_REF", raising=False)
+    hermes_home = tmp_path / ".hermes"
+    _installed(hermes_home)
+    source = tmp_path / "source" / "ai-memory"
+    source.mkdir(parents=True)
+    (source / "__init__.py").write_text("# new")
+    archive = tmp_path / "release.zip"
+    _build_fake_tarball(archive, source)
+    return hermes_home, archive, []
+
+
+def test_cmd_update_downloads_the_latest_release_and_verifies_it(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli import cmd_update
+
+    hermes_home, archive, urls = _release_case(tmp_path, monkeypatch)
+
+    def fetch(url: str, dest: str) -> None:
+        urls.append(url)
+        _serve_release(archive, url, dest)
+
+    with patch("cli.urllib.request.urlretrieve", side_effect=fetch):
+        cmd_update(argparse.Namespace(hermes_home=str(hermes_home)))
+    out = capsys.readouterr().out
+    assert "Verified:" in out
+    assert urls == [
+        "https://github.com/MrLuciano/ai-memory-hermes-plugin/releases/latest/download/SHA256SUMS",
+        "https://github.com/MrLuciano/ai-memory-hermes-plugin/releases/latest/download/"
+        "ai-memory-hermes-plugin.zip",
+    ]
+    assert (hermes_home / "plugins" / "ai-memory" / "__init__.py").read_text() == "# new"
+
+
+def test_cmd_update_pins_a_release_tag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli import cmd_update
+
+    hermes_home, archive, urls = _release_case(tmp_path, monkeypatch)
+
+    def fetch(url: str, dest: str) -> None:
+        urls.append(url)
+        _serve_release(archive, url, dest)
+
+    with patch("cli.urllib.request.urlretrieve", side_effect=fetch):
+        cmd_update(argparse.Namespace(hermes_home=str(hermes_home), ref="v0.3.1"))
+    assert all("/releases/download/v0.3.1/" in url for url in urls)
+
+
+def test_cmd_update_refuses_a_checksum_mismatch(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli import cmd_update
+
+    hermes_home, archive, _ = _release_case(tmp_path, monkeypatch)
+    tampered = tmp_path / "tampered.zip"
+    tampered.write_bytes(archive.read_bytes() + b"x")
+
+    def fetch(url: str, dest: str) -> None:
+        if url.endswith("/SHA256SUMS"):
+            _serve_release(archive, url, dest)  # the published checksum
+        else:
+            shutil.copy(str(tampered), dest)  # a different file arrives
+
+    with patch("cli.urllib.request.urlretrieve", side_effect=fetch):
+        cmd_update(argparse.Namespace(hermes_home=str(hermes_home)))
+    assert "checksum mismatch" in capsys.readouterr().out
+    assert (hermes_home / "plugins" / "ai-memory" / "__init__.py").read_text() == "# old"
+
+
+@pytest.mark.parametrize("url", ["http://example.com/x.zip", "file:///tmp/x.zip"])
+def test_cmd_update_refuses_a_non_https_override(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    url: str,
+) -> None:
+    from cli import cmd_update
+
+    hermes_home, _, _ = _release_case(tmp_path, monkeypatch)
+    monkeypatch.setenv("REPO_TARBALL_URL", url)
+    with patch("cli.urllib.request.urlretrieve") as download:
+        cmd_update(argparse.Namespace(hermes_home=str(hermes_home)))
+    assert "must be an https:// URL" in capsys.readouterr().out
+    download.assert_not_called()
+
+
+def test_cmd_update_override_needs_a_checksum(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+
+    from cli import cmd_update
+
+    hermes_home, archive, _ = _release_case(tmp_path, monkeypatch)
+    monkeypatch.setenv("REPO_TARBALL_URL", "https://mirror.example/plugin.zip")
+    with patch("cli.urllib.request.urlretrieve") as download:
+        cmd_update(argparse.Namespace(hermes_home=str(hermes_home)))
+    assert "needs REPO_SHA256" in capsys.readouterr().out
+    download.assert_not_called()
+
+    monkeypatch.setenv("REPO_SHA256", hashlib.sha256(archive.read_bytes()).hexdigest())
+    with patch(
+        "cli.urllib.request.urlretrieve",
+        side_effect=lambda url, dest: shutil.copy(str(archive), dest),
+    ):
+        cmd_update(argparse.Namespace(hermes_home=str(hermes_home)))
+    assert "Verified:" in capsys.readouterr().out
 

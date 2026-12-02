@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import os
 import shutil
 import sys
@@ -27,9 +28,10 @@ except ImportError:  # pragma: no cover - exercised by the standalone path
     )
 
 PLUGIN_DIR = Path(__file__).resolve().parent
-REPO_TARBALL_URL = (
-    "https://github.com/MrLuciano/ai-memory-hermes-plugin/archive/refs/heads/main.zip"
-)
+# Updates come from a GitHub release, verified against its SHA256SUMS, not
+# from the main branch. The release workflow publishes both assets.
+REPO_RELEASES = "https://github.com/MrLuciano/ai-memory-hermes-plugin/releases"
+RELEASE_ZIP = "ai-memory-hermes-plugin.zip"
 
 
 def _hermes_home(args: argparse.Namespace) -> str:
@@ -83,7 +85,19 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     p = subparsers.add_parser("link", help="Link plugin into Hermes plugin directory")
     p.set_defaults(func=cmd_link)
 
-    p = subparsers.add_parser("update", help="Update the ai-memory plugin from GitHub")
+    p = subparsers.add_parser(
+        "update", help="Update the ai-memory plugin from a verified GitHub release"
+    )
+    p.add_argument(
+        "--ref",
+        default=None,
+        help="Release tag to install (default: AI_MEMORY_PLUGIN_REF, else the latest)",
+    )
+    p.add_argument(
+        "--insecure-skip-verify",
+        action="store_true",
+        help="Allow a REPO_TARBALL_URL override without REPO_SHA256",
+    )
     p.set_defaults(func=cmd_update)
 
 
@@ -225,7 +239,13 @@ def cmd_update(args: argparse.Namespace) -> None:
                     "symlink/junction install; using GitHub"
                 )
             tmp_dir = Path(tempfile.mkdtemp())
-            downloaded = _download_plugin_source(tmp_dir)
+            downloaded = _download_plugin_source(
+                tmp_dir,
+                ref=getattr(args, "ref", None)
+                or os.environ.get("AI_MEMORY_PLUGIN_REF", "")
+                or "latest",
+                insecure=bool(getattr(args, "insecure_skip_verify", False)),
+            )
             if downloaded is None:
                 return
             plugin_src = downloaded
@@ -255,23 +275,97 @@ def cmd_update(args: argparse.Namespace) -> None:
     print("==> Done. Restart Hermes for the update to take effect.")
 
 
-def _download_plugin_source(tmp_dir: Path) -> Path | None:
-    """Download and unpack the plugin into *tmp_dir*; ``None`` on any failure."""
-    repo_url = os.environ.get("REPO_TARBALL_URL", REPO_TARBALL_URL)
-    archive = tmp_dir / "repo.zip"
-    print(f"  Source:      {repo_url} (downloading...)")
+def _release_url(ref: str, name: str) -> str:
+    """URL of release asset *name*: the latest release, or tag *ref*."""
+    if ref == "latest":
+        return f"{REPO_RELEASES}/latest/download/{name}"
+    return f"{REPO_RELEASES}/download/{ref}/{name}"
+
+
+def _checksum_for(sums: str, name: str) -> str:
+    """The sha256 ``SHA256SUMS`` lists for *name* (``sha256sum`` format), or ``""``."""
+    for line in sums.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].lstrip("*") == name:
+            return parts[0].lower()
+    return ""
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 16), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _download_plugin_source(
+    tmp_dir: Path, *, ref: str = "latest", insecure: bool = False
+) -> Path | None:
+    """Download, verify and unpack the plugin into *tmp_dir*; ``None`` on failure.
+
+    The archive is a GitHub release asset checked against the release's
+    ``SHA256SUMS`` before it is unpacked. ``REPO_TARBALL_URL`` may point
+    elsewhere, but only over https and with ``REPO_SHA256`` (or *insecure*).
+    The checksum proves the download is what the release published; it
+    cannot protect against a compromised repository account.
+    """
+    override = os.environ.get("REPO_TARBALL_URL", "").strip()
+    if override:
+        if not override.lower().startswith("https://"):
+            print("ERROR: REPO_TARBALL_URL must be an https:// URL.")
+            return None
+        url = override
+        expected = os.environ.get("REPO_SHA256", "").strip().lower()
+        if not expected and not insecure:
+            print("ERROR: REPO_TARBALL_URL needs REPO_SHA256=<sha256 of the archive>,")
+            print("       or --insecure-skip-verify to install it unchecked.")
+            return None
+    else:
+        url = _release_url(ref, RELEASE_ZIP)
+        sums_file = tmp_dir / "SHA256SUMS"
+        try:
+            urllib.request.urlretrieve(_release_url(ref, "SHA256SUMS"), sums_file)
+            expected = _checksum_for(
+                sums_file.read_text(encoding="utf-8", errors="replace"), RELEASE_ZIP
+            )
+        except Exception as e:
+            print(f"ERROR: failed to download update: could not fetch SHA256SUMS ({e})")
+            return None
+        if not expected:
+            print(f"ERROR: SHA256SUMS lists no checksum for {RELEASE_ZIP}.")
+            return None
+
+    archive = tmp_dir / "plugin.zip"
+    print(f"  Source:      {url} (downloading...)")
     try:
-        urllib.request.urlretrieve(repo_url, archive)
+        urllib.request.urlretrieve(url, archive)
     except Exception as e:
         print(f"ERROR: failed to download update: {e}")
         return None
+    if expected:
+        actual = _sha256_file(archive)
+        if actual != expected:
+            print(f"ERROR: checksum mismatch for {url}")
+            print(f"       expected {expected}")
+            print(f"       got      {actual}")
+            return None
+        print(f"  Verified:    sha256 {actual}")
+    else:
+        print("  WARNING:     installing an UNVERIFIED archive (--insecure-skip-verify).")
+
+    extract_dir = tmp_dir / "src"
     try:
         with zipfile.ZipFile(archive, "r") as zf:
-            zf.extractall(tmp_dir)
+            zf.extractall(extract_dir)
     except (zipfile.BadZipFile, OSError) as e:
         print(f"ERROR: the downloaded update is not a valid zip archive: {e}")
         return None
-    plugin_src = tmp_dir / "ai-memory-hermes-plugin-main" / "plugins" / "memory" / "ai-memory"
+    # The archive holds one top-level folder (``ai-memory-hermes-plugin/`` for
+    # a release asset, ``<repo>-<ref>/`` for a GitHub source archive).
+    roots = [p for p in extract_dir.iterdir() if p.is_dir()] if extract_dir.is_dir() else []
+    root = roots[0] if len(roots) == 1 else extract_dir
+    plugin_src = root / "plugins" / "memory" / "ai-memory"
     if not (plugin_src / "__init__.py").exists():
         print(f"ERROR: downloaded plugin source not found at {plugin_src}")
         return None

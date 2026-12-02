@@ -12,11 +12,19 @@
 #   FORCE=true            Skip confirmation prompts (same as -Yes)
 #   HERMES_HOME           Hermes profile directory (default: %USERPROFILE%\.hermes)
 #   AI_MEMORY_SERVER_URL  Server URL for config (default: http://127.0.0.1:49374)
-#   REPO_TARBALL_URL      Override GitHub zip URL
+#   AI_MEMORY_PLUGIN_REF  Release tag to install (same as -Ref)
+#   REPO_TARBALL_URL      Override the download URL (https only; needs REPO_SHA256)
+#   REPO_SHA256           Expected sha256 of the REPO_TARBALL_URL archive
+#
+# More options:
+#   -Ref TAG              Install release TAG (default: the latest release)
+#   -InsecureSkipVerify   Allow REPO_TARBALL_URL without REPO_SHA256
 param(
     [string]$ServerUrl = "http://127.0.0.1:49374",
     [switch]$DryRun,
-    [switch]$Yes
+    [switch]$Yes,
+    [string]$Ref = "",
+    [switch]$InsecureSkipVerify
 )
 
 $ErrorActionPreference = "Stop"
@@ -26,7 +34,8 @@ $Host.UI.RawUI.WindowTitle = "ai-memory Hermes plugin installer"
 $Script:DoDryRun = $DryRun -or ($env:DRY_RUN -eq "true")
 $Script:DoYes = $Yes -or ($env:FORCE -eq "true")
 
-$RepoTarballUrl = if ($env:REPO_TARBALL_URL) { $env:REPO_TARBALL_URL } else { "https://github.com/MrLuciano/ai-memory-hermes-plugin/archive/refs/heads/main.zip" }
+$Script:PluginRef = if ($Ref) { $Ref } elseif ($env:AI_MEMORY_PLUGIN_REF) { $env:AI_MEMORY_PLUGIN_REF } else { "latest" }
+$Script:InsecureSkipVerify = [bool]$InsecureSkipVerify
 
 # --- Helper functions ---
 function Write-Info  { param([string]$Msg) Write-Host "  $Msg" -ForegroundColor Cyan }
@@ -72,6 +81,101 @@ function Confirm-Action {
     Write-Host "  To skip this prompt, pass -Yes or set FORCE=true."
     Write-Host "  Proceeding with install..."
     return $true
+}
+
+# --- Verified download ---
+# The plugin comes from a GitHub *release*, not from the main branch: the
+# release workflow publishes ai-memory-hermes-plugin.zip with a SHA256SUMS
+# file, and the archive is checked against it before anything is unpacked.
+# The checksum proves the download is the file the release published; it
+# cannot protect against a compromised repository account.
+$RepoReleases = "https://github.com/MrLuciano/ai-memory-hermes-plugin/releases"
+$ReleaseAsset = "ai-memory-hermes-plugin.zip"
+
+function Get-ReleaseUrl {
+    param([string]$Name)
+    if ($Script:PluginRef -eq "latest") { return "$RepoReleases/latest/download/$Name" }
+    return "$RepoReleases/download/$($Script:PluginRef)/$Name"
+}
+
+# Download, verify and unpack the plugin into "$Dest\src". Returns $true on success.
+function Get-VerifiedPlugin {
+    param([string]$Dest)
+    $archive = Join-Path $Dest "plugin.zip"
+    if ($env:REPO_TARBALL_URL) {
+        if (-not $env:REPO_TARBALL_URL.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase)) {
+            Write-Err "REPO_TARBALL_URL must be an https:// URL."
+            return $false
+        }
+        $url = $env:REPO_TARBALL_URL
+        $expected = "$env:REPO_SHA256".Trim()
+        if (-not $expected -and -not $Script:InsecureSkipVerify) {
+            Write-Err "REPO_TARBALL_URL needs REPO_SHA256=<sha256 of the archive>,"
+            Write-Err "or -InsecureSkipVerify to install it unchecked."
+            return $false
+        }
+    }
+    else {
+        $url = Get-ReleaseUrl $ReleaseAsset
+        $sumsFile = Join-Path $Dest "SHA256SUMS"
+        try {
+            Invoke-WebRequest -Uri (Get-ReleaseUrl "SHA256SUMS") -OutFile $sumsFile -UseBasicParsing
+        }
+        catch {
+            Write-Err "could not download SHA256SUMS for release '$($Script:PluginRef)': $_"
+            return $false
+        }
+        $expected = ""
+        foreach ($line in Get-Content -LiteralPath $sumsFile) {
+            $parts = @($line.Trim() -split '\s+')
+            if ($parts.Count -eq 2 -and $parts[1].TrimStart('*') -eq $ReleaseAsset) {
+                $expected = $parts[0]
+                break
+            }
+        }
+        if (-not $expected) {
+            Write-Err "SHA256SUMS lists no checksum for $ReleaseAsset."
+            return $false
+        }
+    }
+    Write-Info "Downloading: $url"
+    try {
+        Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing
+    }
+    catch {
+        Write-Err "download failed: $url ($_)"
+        return $false
+    }
+    if ($expected) {
+        $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -ne $expected.ToLowerInvariant()) {
+            Write-Err "checksum mismatch for $url"
+            Write-Err "  expected $expected"
+            Write-Err "  got      $actual"
+            return $false
+        }
+        Write-Info "Verified:    sha256 $actual"
+    }
+    else {
+        Write-Warn "installing an UNVERIFIED archive (-InsecureSkipVerify)."
+    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, (Join-Path $Dest "src"))
+    return $true
+}
+
+# Remove the installed plugin path. A junction or symlink is removed as a
+# link: Remove-Item -Recurse on a junction deletes the TARGET's contents
+# under Windows PowerShell 5.1 - the user's checkout, for a local install.
+function Remove-PluginPath {
+    param([string]$Path)
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        $item.Delete()
+    }
+    else {
+        Remove-Item -LiteralPath $Path -Recurse -Force
+    }
 }
 
 # --- Pre-flight checks ---
@@ -159,21 +263,19 @@ $DownloadDir = $null
 # If the local repo isn't present (e.g. iex one-liner), download from GitHub.
 if (-not (Test-Path (Join-Path $PluginSrc "__init__.py"))) {
     $DownloadDir = Join-Path ([System.IO.Path]::GetTempPath()) ([System.Guid]::NewGuid().ToString())
-    Write-Info "Downloading plugin from $RepoTarballUrl ..."
     if ($Script:DoDryRun) {
-        Write-Info "[DRY RUN] Would download from $RepoTarballUrl"
+        Write-Info "[DRY RUN] Would download and verify release '$($Script:PluginRef)'"
     }
     else {
         $null = New-Item -ItemType Directory -Force -Path $DownloadDir
-        $Tarball = Join-Path $DownloadDir "repo.zip"
-        Invoke-WebRequest -Uri $RepoTarballUrl -OutFile $Tarball -UseBasicParsing
-
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-        [System.IO.Compression.ZipFile]::ExtractToDirectory($Tarball, $DownloadDir)
+        if (-not (Get-VerifiedPlugin $DownloadDir)) {
+            Remove-Item -Recurse -Force $DownloadDir -ErrorAction SilentlyContinue
+            exit 1
+        }
     }
-    $PluginSrc = Join-Path (Get-ArchiveRoot $DownloadDir) "plugins\memory\ai-memory"
+    $PluginSrc = Join-Path (Get-ArchiveRoot (Join-Path $DownloadDir "src")) "plugins\memory\ai-memory"
 
-    if (-not (Test-Path (Join-Path $PluginSrc "__init__.py"))) {
+    if (-not $Script:DoDryRun -and -not (Test-Path (Join-Path $PluginSrc "__init__.py"))) {
         Write-Err "downloaded plugin source not found at $PluginSrc"
         if ($DownloadDir) { Remove-Item -Recurse -Force $DownloadDir -ErrorAction SilentlyContinue }
         exit 1
@@ -232,14 +334,14 @@ Invoke-OrDryRun -Description "Create $HermesHome\plugins\" -Action {
 if ($DownloadDir) {
     # Downloaded source lives in a temp dir; copy it so the plugin survives cleanup.
     Invoke-OrDryRun -Description "Remove and copy plugin to $PluginDir" -Action {
-        if (Test-Path $PluginDir) { Remove-Item -Recurse -Force $PluginDir }
+        if (Test-Path $PluginDir) { Remove-PluginPath $PluginDir }
         Copy-Item -Recurse -Force $PluginSrc $PluginDir
     }
     Write-Info "Install:     copy (from downloaded source)"
 }
 elseif ((Get-Command New-Item -ErrorAction SilentlyContinue) -and (Get-PSDrive -PSProvider FileSystem).Count -gt 0) {
     Invoke-OrDryRun -Description "Create junction $PluginDir -> $PluginSrc" -Action {
-        if (Test-Path $PluginDir) { Remove-Item -Recurse -Force $PluginDir }
+        if (Test-Path $PluginDir) { Remove-PluginPath $PluginDir }
         New-Item -ItemType Junction -Path $PluginDir -Target $PluginSrc | Out-Null
     }
     Write-Info "Install:     junction"
