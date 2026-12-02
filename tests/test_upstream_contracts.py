@@ -221,6 +221,67 @@ def test_two_events_get_different_ingest_keys(tmp_path: Path) -> None:
     assert len(keys) == 2
 
 
+def _spooled_keys(spool_dir: Path) -> list[str]:
+    keys = []
+    for path in sorted(spool_dir.glob("*.json")):
+        entry = json.loads(path.read_text())
+        keys.append(entry["url"].split("ingest_key=")[1].split("&")[0])
+    return keys
+
+
+def test_a_new_client_does_not_repeat_an_earlier_key(tmp_path: Path) -> None:
+    """A session resumed in a new process must not reuse a key.
+
+    The server keeps ingest keys for 30 days (ops.rs:3969), so a key
+    derived from the session and a per-client counter made a resumed
+    session's first prompt look like a replay of the original's.
+    """
+    import spool
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    keys: list[str] = []
+    for index in range(2):
+        spool_dir = spool.spool_dir(str(tmp_path / f"home{index}"))
+        client = AiMemoryClient(AiMemoryConfig(server_url="http://x:49374"))
+        client._transport = httpx.MockTransport(handler)
+        client._spool_dir = spool_dir
+        client.send_hook("user-prompt-submit", "s1", {"prompt": "same"})
+        keys.extend(_spooled_keys(spool_dir))
+    assert len(keys) == 2
+    assert keys[0] != keys[1]
+
+
+def test_a_replayed_event_keeps_its_key(tmp_path: Path) -> None:
+    """The drain re-sends the spooled URL, so the key does not change."""
+    import spool
+
+    spool_dir = spool.spool_dir(str(tmp_path))
+    batches: list[dict[str, object]] = []
+    state = {"fail": True}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/hook":
+            if state["fail"]:
+                raise httpx.ConnectError("refused")
+            return httpx.Response(202, text="queued")
+        batches.append(json.loads(request.content))
+        return httpx.Response(200, json={"accepted": 0, "results": []})
+
+    client = AiMemoryClient(AiMemoryConfig(server_url="http://x:49374"))
+    client._transport = httpx.MockTransport(handler)
+    client._spool_dir = spool_dir
+    client.send_hook("user-prompt-submit", "s1", {"prompt": "one"})
+    spooled = _spooled_keys(spool_dir)
+    assert len(spooled) == 1
+    state["fail"] = False
+    client.send_hook("user-prompt-submit", "s1", {"prompt": "two"})
+    assert batches, "no batch was posted"
+    sent = json.dumps(batches)
+    assert spooled[0] in sent
+
+
 # --- E: the marker's routing params are forwarded ---
 
 

@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 import re
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -187,7 +186,6 @@ class AiMemoryClient:
         self._draining = False
         # Per-client event counter, used to mint a stable retry identity.
         self._lock = threading.Lock()
-        self._event_seq = 0
         # One lock per page, so read -> compare -> POST is atomic per page.
         # Keyed by (workspace, project, canonical path): ``x`` and ``x.md``
         # share a key, and only the ``x`` spelling can resolve to a legacy
@@ -579,26 +577,25 @@ class AiMemoryClient:
         self.drain_spool()
 
     def _ingest_key(self, event: str, session_id: str) -> str:
-        """A stable retry identity for one hook event.
+        """A fresh retry identity for one hook event.
 
         ai-memory dedupes on this key across a replay: the server claims the
         key and the observation in one transaction, so a spooled event that is
         re-sent after a failure is skipped rather than stored twice
-        (docs/external-lifecycle.md, "Stable retry identity").
+        (docs/external-lifecycle.md, "Stable retry identity"). The key is
+        stable across a replay because the spool stores the request URL that
+        carries it.
 
-        The identity is the event name, the session and a per-client
-        sequence - never prompt content, which would make two genuinely
-        different events collide. Keys accept 1-64 ASCII letters, digits, "_"
-        or "-", so the components are hashed to stay within that.
+        Each event gets a random UUID, as upstream's own hook client does
+        (``uuid::Uuid::new_v4()``, hook.rs:2354). A key derived from the
+        session and a per-client counter repeated across processes: a session
+        resumed in a new process restarted the counter, and the server - which
+        keeps keys for 30 days (``INGEST_KEY_TTL_MICROS``, ops.rs:3969) -
+        skipped the new event as a replay. Keys accept 1-64 ASCII letters,
+        digits, "_" or "-"; a UUID's 32 hex digits fit.
         """
-        with self._lock:
-            self._event_seq += 1
-            seq = self._event_seq
-        identity = json.dumps(
-            ["hermes-provider-v1", event, session_id, seq], separators=(",", ":")
-        )
-        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
-        return digest[:64]
+        del event, session_id  # The identity no longer depends on them.
+        return uuid.uuid4().hex
 
     def _hook_url(self, params: dict[str, str]) -> str:
         """The absolute hook URL for a set of query parameters.

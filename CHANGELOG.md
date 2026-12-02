@@ -6,6 +6,7 @@
 
 - A marker's routing settings were read from `.ai-memory.toml` in the working directory, not from the settings marker the walk found. From a subdirectory of a marked repository, every routing flag (`project_strategy`, the delivery flags, `profile_*`, retrieval limits) was lost. They now come from the marker that resolved the scope.
 - `[handoff] deliver_on_session_start = false` was ignored, and the same key under `[recovery]` turned handoffs off: the plugin read the handoff flag outside `[handoff]`. Upstream reads it outside `[recovery]` (`hook_capture.rs:850`), and so does the plugin now.
+- A hook event's `ingest_key` was derived from the session and a per-client counter, which restarts in every new process. The server keeps keys for 30 days, so a session resumed in a new process could have its first events skipped as replays of the original session's. Each event now gets a random UUID, as upstream's own hook client does; a replay still reuses the key stored in the spooled URL.
 
 ## [0.3.0] — 2026-12-02
 
