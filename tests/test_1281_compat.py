@@ -3,7 +3,7 @@
 Each test here pins one behaviour that was broken against an early
 ai-memory server: a wrong endpoint, a payload shape the server accepted
 and then dropped, or scoping derived from kwargs Hermes never sends. The
-wire contract was re-verified against ai-memory 3.2.0 (3.x) and is
+wire contract was re-verified against ai-memory 3.6.7 (3.x) and is
 unchanged.
 """
 

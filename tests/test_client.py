@@ -163,7 +163,7 @@ def test_client_send_hook_does_not_raise(client: AiMemoryClient) -> None:
 
 
 def test_client_fetch_handoff_returns_summary(client: AiMemoryClient) -> None:
-    # ai-memory 3.x (verified against 3.2.0) serves the handoff as markdown.
+    # ai-memory 3.x (verified against 3.6.7) serves the handoff as markdown.
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, text="  Continue working on X  ")
 

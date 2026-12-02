@@ -46,7 +46,8 @@ Hermes Agent → MemoryProvider ABC → AiMemoryProvider → AiMemoryClient → 
 | `provider.py` | AiMemoryProvider | Implements `MemoryProvider` ABC; lifecycle hooks, tool dispatch |
 | `client.py` | AiMemoryClient | Typed HTTP wrapper; search, write page, send hook, fetch handoff |
 | `config.py` | AiMemoryConfig | Config dataclass + JSON persistence + env-var fallback + secret filtering |
-| `cli.py` | CLI | `status`/`config`/`link` subcommands for `hermes memory` |
+| `cli.py` | CLI | `hermes ai-memory` subcommands: `status`, `config`, `config-set`, `link`, `update` |
+| `spool.py` | Hook spool | Keeps hook events the server did not take, for replay through `POST /hook/batch` |
 | `plugin.yaml` | Manifest | Metadata + `python_dependencies` (Hermes validates but never installs) |
 
 ## Lifecycle
@@ -61,7 +62,7 @@ Hermes Agent → MemoryProvider ABC → AiMemoryProvider → AiMemoryClient → 
 | `sync_turn(user, assistant)` | `POST /hook?event=user-prompt-submit` | Background worker |
 | `on_session_end(messages)` | `POST /hook?event=session-end` (session id only) | Background worker |
 | `on_pre_compress(messages)` | `POST /hook?event=pre-compact` (session id only); checkpoints `sessions/<id>.md` without ending the session, returns `""` | Background worker |
-| `on_memory_write(action, target, content)` | `POST /admin/write-page` for `add` / `replace` | Background worker (async) |
+| `on_memory_write(action, target, content)` | On `add` / `replace` / `remove`, reads the live `MEMORY.md` / `USER.md` and writes it whole to `hermes-memory/<store>.md` (`POST /admin/write-page`) | Background worker (async) |
 | `handle_tool_call(name, args)` | Routes to search/write/status | Sync |
 
 Background workers prefer Hermes' `agent.memory_provider.spawn_context_thread` (contextvars, profile isolation) and fall back to a daemon thread when Hermes is not importable. Threads are tracked, and `shutdown()` joins them, longest budget first, under an overall 15s cap (the 10s session-end budget plus 5s), so a session-end POST is not killed at process exit.
@@ -78,7 +79,7 @@ Background workers prefer Hermes' `agent.memory_provider.spawn_context_thread` (
 | `AI_MEMORY_WORKSPACE` | `""` | Workspace name, overriding the file and the `.ai-memory.toml` marker |
 | `AI_MEMORY_PROJECT` | `""` | Project name, overriding the file and the `.ai-memory.toml` marker |
 | `AI_MEMORY_CWD` | `""` | Session directory, overriding the Hermes `cwd` kwarg and `resolve_agent_cwd()` |
-| `AI_MEMORY_SEARCH_SCOPE` | `global` | Search/recall mode: `global` or `project` |
+| `AI_MEMORY_SEARCH_SCOPE` | `global` | Search/recall mode: `global` or `project` (new installs write `project` to the config file) |
 | `AI_MEMORY_MIRROR_NATIVE_MEMORY` | `both` | Native stores mirrored into the wiki: `both`, `memory`, `user` or `none` |
 | `AI_MEMORY_ALLOW_PROTECTED_WRITES` | off | Let `ai_memory_write` write under `_rules/` and `hermes-memory/` (`1`/`true`/`yes`/`on`) |
 
@@ -110,7 +111,7 @@ If the scope cannot be resolved — no marker and no explicit pin — the search
 hermes ai-memory config-set search_scope project
 ```
 
-When the resolved directory is unusable, or neither workspace nor project resolves, project searches return no results and writes (including mirrors, lifecycle hooks and handoff consumption) are blocked. A configured non-default project remains supported. Resolved scope from a previous initialization is never a fallback for the next one.
+When the resolved directory is unusable, or neither workspace nor project resolves, writes (including mirrors, lifecycle hooks and handoff consumption) are blocked, and project-mode search falls back to global as described above. A configured non-default project remains supported. Resolved scope from a previous initialization is never a fallback for the next one.
 
 ### Session directory
 
@@ -124,10 +125,11 @@ The directory must be absolute and existing. The plugin never falls back to `os.
 
 ### Scope resolution and provenance
 
-`config.resolve_scope(cwd, *, explicit_workspace="", explicit_project="")` resolves each field with precedence **explicit > marker > derived** and returns `workspace`, `project`, `workspace_source` / `project_source` (`explicit`, `marker`, `derived`, or empty) and `source`.
+`config.resolve_scope(cwd, *, explicit_workspace="", explicit_project="")` resolves each field with precedence **explicit > marker > derived** and returns `workspace`, `project`, `workspace_source` / `project_source` (`explicit`, `marker`, `derived`, `default` for the workspace only, or empty) and `source`.
 
 - **Explicit** — `workspace`/`project` in `ai-memory.json`, `AI_MEMORY_WORKSPACE`/`AI_MEMORY_PROJECT`, or initialization kwargs.
 - **Marker** — the nearest `.ai-memory.toml` settings boundary at or above the session directory. A capture-only marker is transparent; the first marker that declares any other setting is the boundary, so an outer project does not leak through a `[briefing]`-only or otherwise settings-bearing marker.
+- **Default** — a settings marker that pins no `workspace` resolves ai-memory's `default` workspace, the scope the native hook clients produce.
 - **Derived** — when the marker pins `workspace` but no `project`, the project comes from the checkout's git remote (`upstream`, else `origin`), normalized to the hostless repository path, lowercased, with `/` written as `-` (`git@github.com:acme/movvia.git` → `acme-movvia`; project names never contain `/`). With no valid remote, `basename(cwd)` is used.
 
 Writes, mirroring, turn/session hooks and handoff consumption are authorized only when workspace and project both resolve non-empty and:
@@ -136,10 +138,11 @@ Writes, mirroring, turn/session hooks and handoff consumption are authorized onl
 |---|---|---|
 | `explicit` or `marker` | any | yes |
 | `derived` | `explicit` or `marker` | yes |
+| `derived` | `default` (a settings marker that pins no workspace) | yes |
 | `derived` | empty | no (read-only) |
 | empty (dataclass default only) | any | no (read-only) |
 
-An unusable directory resolves no scope and stays read-only. A project that is only the dataclass default (`hermes-default`) with no provenance does not authorize writes, and neither does a derived project with no explicit/marker workspace. A repository therefore needs **either** an `.ai-memory.toml` marker pinning `workspace` **or** an explicit `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT` pin before the plugin can write memory; without one it is intentionally read-only.
+An unusable directory resolves no scope and stays read-only. A project that is only the dataclass default (`hermes-default`) with no provenance does not authorize writes, and neither does a derived project with no workspace. A repository therefore needs **either** an `.ai-memory.toml` settings marker (one that pins `workspace`, or declares any other setting and so resolves the `default` workspace) **or** an explicit `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT` pin before the plugin can write memory; without one it is intentionally read-only.
 
 ### Migration: workspace-only markers
 
@@ -205,7 +208,7 @@ Attempting to write a secret via `hermes ai-memory config-set` shows the env var
 ```bash
 hermes ai-memory config-set auth_token my-secret
 # → NOT WRITTEN TO DISK: auth_token is a secret — use an environment variable:
-#   export AI_MEMORY_AUTH_TOKEN='my-secret'
+#   export AI_MEMORY_AUTH_TOKEN='<your auth_token>'
 ```
 
 ## Tools
@@ -213,10 +216,16 @@ hermes ai-memory config-set auth_token my-secret
 | Tool | Description | Parameters |
 |---|---|---|
 | `ai_memory_search` | Search the wiki | `query` (req), `max_results` (opt, default 5) |
-| `ai_memory_write` | Write a new wiki page | `path` (req), `body` (req), `tags` (opt) |
+| `ai_memory_write` | Write or update one wiki page (updated in place when it exists) | `path` (req), `body` (req), `tags` (opt) |
 | `ai_memory_status` | Server health check | none |
 
 Every tool answers with a result, never an exception; a failure is `{"error", "ok": false, "unavailable", "retry", "reason"}` (see the [guide](docs/guide.md#when-the-store-cannot-answer)). `ai_memory_write` never pins a page from a `pinned: true` line in the body, and refuses `_rules/` and `hermes-memory/` paths unless `allow_protected_writes` is on.
+
+### Reliability
+
+ai-memory answers `POST /hook` with 202 before it stores the event, so a hook that fails — or one sent while the server is down or the client is paused — is written to a spool at `$HERMES_HOME/.ai-memory-hook-spool` (directory `0700`, files `0600`; the token is never stored). After the next successful hook the spool is replayed through `POST /hook/batch`, each event with its own `ingest_key` so the server recognises a replay. An event is dropped after 7 days or 5 refusals by the server; a transport failure costs no attempt. Uninstalling leaves the spool directory in place.
+
+### Prompt safety
 
 The previous-session handoff is fenced in `<ai-memory-handoff>` in the system prompt and labelled as untrusted reference data. When a repository's `.ai-memory.toml` names a project unrelated to its git remote, the plugin warns at startup.
 

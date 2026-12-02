@@ -1,6 +1,6 @@
 # ai-memory-hermes-plugin
 
-##ai-memory Hermes Memory Provider Plugin
+## ai-memory Hermes Memory Provider Plugin
 Connects [Hermes Agent](https://hermes-agent.nousresearch.com) to [ai-memory](https://github.com/akitaonrails/ai-memory) as a first-class memory provider.
 
 ## Quick Start
@@ -23,7 +23,7 @@ hermes memory status
 ```bash
 uv sync
 uv run ruff check .
-uv run mypy .
+uv run mypy tests
 uv run python scripts/typecheck_plugin.py
 uv run pytest --cov
 ```

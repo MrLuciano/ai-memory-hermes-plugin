@@ -62,7 +62,7 @@ hermes ai-memory config
 
 **Cause:** Older plugin versions may have persisted `api_key` or `auth_token` to the config file in plaintext.
 
-**Fix:** The plugin now strips secrets from the JSON file on load. To manually clean up:
+**Fix:** The plugin still reads them, but strips them from the JSON file the next time it saves it (`config-set`, `hermes memory setup`, an update that restores the config). To clean up now:
 
 ```bash
 # Check if secrets exist in the config
@@ -77,6 +77,18 @@ export AI_MEMORY_AUTH_TOKEN=your-token
 
 ## Installation
 
+### Install or update fails with "checksum mismatch" or "could not download SHA256SUMS"
+
+`hermes ai-memory update` words the second one "could not fetch SHA256SUMS".
+
+**Cause:** The scripts and `hermes ai-memory update` download a GitHub release and refuse it unless its sha256 matches the release's `SHA256SUMS`. A release published before the `release-assets` workflow existed has no such file, and a corrupted or substituted download does not match.
+
+**Fix:**
+- Retry; a truncated download fails the check.
+- Pin a release that has the assets: `--ref=TAG` / `-Ref TAG` / `AI_MEMORY_PLUGIN_REF=TAG`.
+- A maintainer can add the assets to an existing release by running the `release-assets` workflow by hand with that tag.
+- Never bypass the check for the default source. `--insecure-skip-verify` only applies to an explicit `REPO_TARBALL_URL`.
+
 ### Plugin directory exists but is empty
 
 **Cause:** The install or update step did not complete, or the plugin was placed at the wrong path (`$HERMES_HOME/plugins/memory/ai-memory/` instead of `$HERMES_HOME/plugins/ai-memory/`).
@@ -84,7 +96,7 @@ export AI_MEMORY_AUTH_TOKEN=your-token
 **Check:**
 ```bash
 ls "$HERMES_HOME/plugins/ai-memory/"
-# Should show: __init__.py plugin.yaml provider.py client.py config.py cli.py README.md
+# Should show: __init__.py plugin.yaml provider.py client.py config.py cli.py spool.py README.md
 
 # Wrong nested path that Hermes will not discover:
 ls "$HERMES_HOME/plugins/memory/ai-memory/" 2>/dev/null && echo "wrong path exists"
@@ -220,7 +232,7 @@ curl -sL https://raw.githubusercontent.com/MrLuciano/ai-memory-hermes-plugin/mai
 **Check:**
 ```bash
 ls "$HERMES_HOME/plugins/ai-memory/"
-# Should show: __init__.py provider.py client.py config.py cli.py plugin.yaml
+# Should show: __init__.py provider.py client.py config.py cli.py spool.py plugin.yaml
 hermes plugins list | grep ai-memory
 ```
 
@@ -279,7 +291,7 @@ If the warning is not visible, inspect the already initialized provider's `scope
 
 ### Writes disabled although the directory has a marker
 
-**Cause:** Writes need both a non-empty workspace and project, and the project must be `explicit`/`marker`, or `derived` from an `explicit`/`marker` workspace. A project that is only the dataclass default (`hermes-default`), a derived project with no explicit/marker workspace, or an unusable directory stays read-only. Non-primary contexts (cron/subagent) never write.
+**Cause:** Writes need both a non-empty workspace and project, and the project must be `explicit`/`marker`, or `derived` with an `explicit`, `marker` or `default` workspace (`default` is what a settings marker that pins no workspace resolves). A project that is only the dataclass default (`hermes-default`), a derived project with no workspace, or an unusable directory stays read-only. Non-primary contexts (cron/subagent) never write.
 
 **Check:** From a normal session startup, read the INFO line containing `ai-memory scope:`, or inspect `scope_diagnostics()` on the initialized provider: `cwd_received`, `cwd_source`, `workspace`, `project`, `workspace_source`, `project_source`, `scope_known`, `writes_allowed`.
 
@@ -305,7 +317,7 @@ If the warning is not visible, inspect the already initialized provider's `scope
 
 ### Recall Context Looks Unattributed
 
-**Cause:** Recall spans every project (that is what makes cross-agent recall work), so each injected hit is labelled `<title> (<path>): <snippet>`.
+**Cause:** Each injected hit is labelled `<title> (<path>): <snippet>`. In `global` mode recall spans every project, so a hit from a known scope also names it: `<title> (<path>) [<workspace>/<project>]: <snippet>`. In `project` mode the scope is shown only for a hit from another scope.
 
 If the hits belong to a project you did not expect, check the resolved scope: a `workspace`/`project` set in `ai-memory.json` or via `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT` wins over the checkout's `.ai-memory.toml`, and a marker's pinned project wins over a git-remote-derived one. Use `scope_diagnostics()` to see the value and its provenance.
 
@@ -337,17 +349,6 @@ export PYTHONWARNINGS=ignore
 ## Known Limitations
 
 - **Pause instead of a full circuit breaker:** after `FAILURE_THRESHOLD` (3) consecutive transport failures the client stops calling the server for `COOLDOWN_SECONDS` (60s) and reports the reason through `unavailable_reason()`. A successful request clears the state immediately.
-- **No durable write queue:** Turn sync is fire-and-forget. If the server is down, that turn is lost — ai-memory applies its own durable spool for hooks it does receive.
+- **Hook events are spooled, not guaranteed:** a hook the server did not take is kept in `$HERMES_HOME/.ai-memory-hook-spool` and replayed after the next successful hook. An event is dropped after 7 days or 5 refusals, and nothing is replayed while the server stays down. Tool writes (`ai_memory_write`) and mirrors are not spooled: they report the failure instead.
 - **Session end posts no transcript:** ai-memory reads no body field on `session-end`, so the event carries the session id only. Re-close a lost session with `ai-memory finalize-session --agent hermes`.
 - **Single active provider:** Only one Hermes memory provider can be active at a time, selected via `memory.provider` in config.
-
-### Install or update fails with "checksum mismatch" or "could not download SHA256SUMS"
-
-**Cause:** The scripts and `hermes ai-memory update` download a GitHub release and refuse it unless its sha256 matches the release's `SHA256SUMS`. A release published before the `release-assets` workflow existed has no such file, and a corrupted or substituted download does not match.
-
-**Fix:**
-- Retry; a truncated download fails the check.
-- Pin a release that has the assets: `--ref=TAG` / `-Ref TAG` / `AI_MEMORY_PLUGIN_REF=TAG`.
-- A maintainer can add the assets to an existing release by running the `release-assets` workflow by hand with that tag.
-- Never bypass the check for the default source. `--insecure-skip-verify` only applies to an explicit `REPO_TARBALL_URL`.
-

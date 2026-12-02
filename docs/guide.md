@@ -17,8 +17,10 @@ ai-memory serve
 # Copy into your Hermes profile
 cp -r plugins/memory/ai-memory/* "$HERMES_HOME/plugins/ai-memory/"
 
-# Or symlink for development
-python -m plugins.memory.ai_memory.cli link
+# Or symlink for development, from the root of a local clone
+bash scripts/install.sh            # symlinks when run from a clone
+# or by hand:
+ln -s "$PWD/plugins/memory/ai-memory" "$HERMES_HOME/plugins/ai-memory"
 ```
 
 **Quick one-liner (Linux/macOS):**
@@ -48,7 +50,7 @@ This registers the plugin with Hermes; it does **not** activate a memory provide
 hermes memory setup
 ```
 
-The wizard sets `memory.provider: ai-memory` and prompts for server URL, API key (optional), and workspace/project. Leave the scope prompts blank to use directory routing.
+The wizard sets `memory.provider: ai-memory` and prompts for each config field: server URL, the optional API key and auth token, `search_scope`, `mirror_native_memory`, `allow_protected_writes` and workspace/project. Hermes saves the tokens to its own `.env`, never to `ai-memory.json`. Leave the scope prompts blank to use directory routing.
 
 ### 5. Verify
 
@@ -118,7 +120,7 @@ The provider writes to the resolved project. Reads are scoped to that project to
    - Marker: the nearest `.ai-memory.toml` settings boundary at or above the session directory. A capture-only marker is transparent; the first marker declaring any other setting is the boundary.
    - Derived: a marker that pins `workspace` but no `project` derives the project from the checkout's git remote (`upstream`, else `origin`), normalized to the hostless repository path, lowercased, with `/` written as `-` (project names never contain `/`), or `basename(cwd)` when there is no valid remote.
 
-Writes, mirroring, turn/session hooks and handoff consumption require both fields and authorize a `derived` project only when the workspace is `explicit` or `marker`. A project that is only the dataclass default (`hermes-default`), or a project derived with no explicit/marker workspace, stays read-only. An unusable directory also stays read-only. A repository needs **either** an `.ai-memory.toml` marker pinning `workspace` **or** an explicit `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT` pin before the plugin can write memory; without one it is intentionally read-only. The full provenance table is in the [README](../README.md#scope-resolution-and-provenance).
+Writes, mirroring, turn/session hooks and handoff consumption require both fields and authorize a `derived` project only when the workspace is `explicit`, `marker` or `default` (a settings marker that pins no workspace resolves ai-memory's `default` workspace). A project that is only the dataclass default (`hermes-default`), or a project derived with no workspace, stays read-only. An unusable directory also stays read-only. A repository needs **either** an `.ai-memory.toml` settings marker **or** an explicit `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT` pin before the plugin can write memory; without one it is intentionally read-only. The full provenance table is in the [README](../README.md#scope-resolution-and-provenance).
 
 For legacy-generated `hermes` / `hermes-default` pairs, see the deterministic [compatibility rule and explicit opt-out](../README.md#legacy-scope-defaults-and-explicit-overrides). New installers leave scope unset; leave setup scope prompts blank to use markers.
 
@@ -126,7 +128,7 @@ For legacy-generated `hermes` / `hermes-default` pairs, see the deterministic [c
 
 For a single profile with folder-based memory, set `search_scope` to `project` in `ai-memory.json` (or `AI_MEMORY_SEARCH_SCOPE`) and omit fixed workspace/project overrides. When the scope cannot be resolved, the search falls back to global so recall never goes dark. The nearest applicable marker above the absolute, existing session directory wins, including markers within monorepo applications.
 
-With no project marker, no derivable project and no configured project, writes and handoff consumption are blocked. Explicit default-project configuration is still supported. Project-mode recall with unknown scope returns no results rather than falling back to global search.
+With no project marker, no derivable project and no configured project, writes and handoff consumption are blocked. Explicit default-project configuration is still supported. Project-mode recall with unknown scope falls back to the global search.
 
 Folder changes inside an existing session do **not** re-resolve this provider's scope. Start a new provider/session initialized with the target folder; `/new` or `/reset` that only switches the ID does not change folder scope. No process-cwd fallback is used.
 
@@ -189,7 +191,7 @@ When Hermes writes to a built-in native memory store — `MEMORY.md` (the projec
 ```bash
 hermes ai-memory config-set mirror_native_memory memory
 ```
-`add`, `replace` and `remove` are mirrored. Earlier versions of the page stay in ai-memory's page history. Mirror writes of one store are serialised, so an older snapshot cannot land after a newer one.
+`add`, `replace` and `remove` are mirrored (`write` and `append` are accepted as synonyms for older callers). Earlier versions of the page stay in ai-memory's page history. Mirror writes of one store are serialised, so an older snapshot cannot land after a newer one.
 
 ## Using Tools
 
@@ -273,8 +275,6 @@ uv run pytest --cov
 # Single file
 uv run pytest tests/test_provider.py -v
 
-# Watch mode (with pytest-watch)
-uv run ptw -- --cov
 ```
 
 ### Linting and Typing
@@ -297,19 +297,7 @@ uv run python scripts/typecheck_plugin.py      # the plugin source, mypy --stric
 
 ### Multiple Hermes Profiles
 
-Each profile falls back to its own ai-memory project when no marker or configured scope resolves:
-
-```bash
-# Profile "work"
-hermes --profile work
-# → project: hermes-work
-
-# Profile "personal"
-hermes --profile personal
-# → project: hermes-personal
-```
-
-A repository marker or derived git-remote project takes precedence over this profile fallback; explicit config still wins over both.
+Each profile has its own `$HERMES_HOME`, so its own `ai-memory.json`, spool and native memory. The ai-memory project still comes from the scope rules above, not from the profile name: give a profile a fixed project with `workspace`/`project` in its `ai-memory.json` (or `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT`), or let the repository's `.ai-memory.toml` decide.
 
 ### Disable Auto-Capture
 
@@ -353,7 +341,7 @@ When piped (non-interactive), scripts detect the missing TTY, print a warning, a
 
 ### Linux/macOS One-liner
 
-Requires `curl`, `tar` and `sha256sum` (or `shasum`). When run via `curl`, the script downloads the latest GitHub release, checks it against the release's `SHA256SUMS`, and copies it into `$HERMES_HOME/plugins/ai-memory`. Pin a version with `--ref=v0.3.1` (or `AI_MEMORY_PLUGIN_REF`).
+Requires `curl`, `tar` and `sha256sum` (or `shasum`). When run via `curl`, the script downloads the latest GitHub release, checks it against the release's `SHA256SUMS`, and copies it into `$HERMES_HOME/plugins/ai-memory`. Pin a version with `--ref=v0.3.0` (or `AI_MEMORY_PLUGIN_REF`).
 
 ```bash
 bash <(curl -sL https://raw.githubusercontent.com/MrLuciano/ai-memory-hermes-plugin/main/scripts/install.sh)
@@ -451,6 +439,8 @@ Windows (PowerShell):
 ```
 
 ```powershell
+.\scripts\update.ps1 -FromLocal
+# or
 $env:UPDATE_FROM_LOCAL="true"; .\scripts\update.ps1
 ```
 
@@ -469,7 +459,7 @@ mkdir -p "$HERMES_HOME/plugins/ai-memory"
 cp -r /path/to/ai-memory-hermes-plugin/plugins/memory/ai-memory/* "$HERMES_HOME/plugins/ai-memory/"
 ```
 
-Without the `uv pip install` step, Hermes will still attempt to install `httpx` automatically from `plugin.yaml`'s `pip_dependencies` section — but pre-installing it is faster for repeated deployments.
+Hermes does not install `plugin.yaml`'s `python_dependencies` when it loads a plugin: it reports a missing `httpx` and suggests `hermes pm repair`. Installing `httpx` into the environment Hermes runs in avoids that.
 
 ### Manual Install
 

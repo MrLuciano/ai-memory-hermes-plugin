@@ -39,6 +39,9 @@
 - The docs match the code again: the shutdown cap is 15 s, `register_cli(parser)` and the `update` subcommand are documented, `send_hook` logs at warning level, JSON secrets are stripped the next time the file is saved, and the env-var and authorization tables are complete.
 - New sections: verified release downloads (`SHA256SUMS`, `--ref`, `REPO_SHA256`), the marker mismatch warning, protected paths for tool writes, the fenced handoff and whole-file mirroring, with matching troubleshooting entries.
 
+### Documentation (documentation review)
+- Docs corrected against the code. Project-mode search with an unknown scope falls back to global; it never returns nothing. A settings marker that pins no workspace resolves ai-memory's `default` workspace and can write. The hook spool is documented: location, `0700`/`0600` permissions, replay, the 7-day / 5-refusal limits, and the fact that uninstalling leaves it behind. The reference gains `mirror_native_memory`, `allow_protected_writes`, the routing params sent with the handoff fetch, and the right scope for `DRY_RUN`, `REMOVE_CONFIG` and `UPDATE_FROM_LOCAL`. The guide no longer shows commands that cannot run (`python -m plugins.memory.ai_memory.cli`, `ptw`, `--ref=v0.3.1`) or a per-profile `hermes-<profile>` project that never writes, and it says Hermes reports a missing `httpx` rather than installing it.
+
 ## [0.3.0] — 2026-12-02
 
 ### Fixed (review of the verified-write path, #27)

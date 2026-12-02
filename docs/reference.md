@@ -13,6 +13,8 @@ Dataclass in `config.py`. Fields:
 | `auth_token` | `str` | `""` | Auth token alias |
 | `workspace` | `str` | `"hermes"` | ai-memory workspace name |
 | `project` | `str` | `"hermes-default"` | ai-memory project name |
+| `mirror_native_memory` | `str` | `"both"` | native stores mirrored into the wiki: `both`, `memory`, `user` or `none` |
+| `allow_protected_writes` | `bool` | `False` | let `ai_memory_write` write under `_rules/` and `hermes-memory/` |
 | `search_scope` | `str` | `"global"` | `global` (every project on the server) or `project` (isolated recall); other values are rejected. New installs write `"project"`; an existing file without the key keeps `global`. |
 
 Precedence: **env vars > file config > defaults**
@@ -51,7 +53,7 @@ A token sent over plain `http://` to a host that is not loopback travels unencry
 
 A path must be absolute and existing. An invalid `AI_MEMORY_CWD` fails closed rather than falling through to the kwarg or `resolve_agent_cwd()`, and the plugin never uses `os.getcwd()`.
 
-**Scope** — `config.resolve_scope(cwd, *, explicit_workspace="", explicit_project="")` applies **explicit > marker > derived** per field and returns `workspace`, `project`, `workspace_source`, `project_source` (each `explicit`, `marker`, `derived`, or empty) and `source` (the project's source when a project resolved, else the workspace's). It returns `{}` for an unusable directory.
+**Scope** — `config.resolve_scope(cwd, *, explicit_workspace="", explicit_project="")` applies **explicit > marker > derived** per field and returns `workspace`, `project`, `workspace_source`, `project_source` (each `explicit`, `marker`, `derived`, `default` for the workspace only, or empty) and `source` (the project's source when a project resolved, else the workspace's). It returns `{}` for an unusable directory.
 
 1. **Explicit** — `ai_memory_workspace` / `project` kwargs, `workspace` / `project` in `ai-memory.json`, or `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT`. A non-default programmatic `AiMemoryConfig.project` is treated as explicit for derivation, but never outranks a marker.
 2. **Marker** — the nearest `.ai-memory.toml` settings boundary at or above the session directory.
@@ -74,7 +76,7 @@ A path must be absolute and existing. An invalid `AI_MEMORY_CWD` fails closed ra
 | `derived` | empty | no (read-only) |
 | empty (dataclass default only) | any | no (read-only) |
 
-A project that is only the dataclass default (`hermes-default`), or a `derived` project with no explicit/marker workspace, does not authorize writes. An unusable directory resolves no scope and stays read-only. A repository needs **either** an `.ai-memory.toml` marker pinning `workspace` **or** an explicit `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT` pin before the plugin can write; without one it is intentionally read-only.
+A project that is only the dataclass default (`hermes-default`), or a `derived` project with no workspace, does not authorize writes. An unusable directory resolves no scope and stays read-only. A repository needs **either** an `.ai-memory.toml` settings marker (pinning `workspace`, or declaring any other setting, which resolves the `default` workspace) **or** an explicit `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT` pin before the plugin can write; without one it is intentionally read-only.
 
 The documented workspace-only marker (`.ai-memory.toml` requires `workspace`, `project` is optional) therefore authorizes writes via a derived project. Repositories that previously resolved no project now write to the derived one; pages written earlier under `hermes` / `hermes-default` are no longer found by project-scoped recall. See [Migration](../README.md#migration-workspace-only-markers).
 
@@ -174,7 +176,7 @@ Closes the pooled HTTP connections. The provider closes the clients it created a
 
 The server returns **HTTP 200 with an empty body** when there is no handoff, so the empty-body path — not only 404 — is the real no-handoff signal. A `403` means a handoff exists but was refused and is raised like any other non-2xx.
 
-The server also accepts `briefing`, `briefing_budget`, `session_id` and the identity fields; this client sends `briefing`/`briefing_budget` when the marker opts into `[briefing] inject_on_session_start`.
+The client also forwards the nearest settings marker's routing params, as upstream's hook clients do: `briefing` / `briefing_budget` when the marker opts into `[briefing] inject_on_session_start`, the `handoff` and `recovery` delivery flags, `project_strategy`, `drop_subagent`, `default_global`, `default_result_limit`, `min_relevance`, `profile_contribute`, `profile_consume`, and the identity set (`identity`, `identity_style`). The delivery flags matter: the server keeps no per-project copy, so a repository that opts out of the session-start handoff is honoured only when the client sends `handoff=0`. `send_hook` forwards the same params except the briefing pair, which belongs to the handoff fetch.
 
 ## `AiMemoryProvider`
 
@@ -246,7 +248,7 @@ python_dependencies:
 
 Entry point in `__init__.py`:
 
-1. Resolves config: file (`$HERMES_HOME/ai-memory.json`) → env var overrides (env wins for secrets)
+1. Resolves config: file (`$HERMES_HOME/ai-memory.json`) → env var overrides (env wins; secrets come only from env)
 2. Creates `AiMemoryConfig` with merged values (secrets env-only, never persisted)
 3. Instantiates `AiMemoryProvider(config=config)`
 4. Calls `ctx.register_memory_provider(provider)`
@@ -294,14 +296,30 @@ When piped (non-interactive), scripts detect the missing TTY, print a warning, a
 
 | Variable | Used By | Description |
 |---|---|---|
-| `HERMES_HOME` | install/uninstall | Hermes profile directory (default: `~/.hermes` / `%USERPROFILE%\.hermes`) |
-| `AI_MEMORY_SERVER_URL` | install | Initial `server_url` written to `ai-memory.json` |
+| `HERMES_HOME` | all scripts | Hermes profile directory (default: `~/.hermes` / `%USERPROFILE%\.hermes`) |
+| `AI_MEMORY_SERVER_URL` | install, update | install: `server_url` written to a new `ai-memory.json` (`install.ps1`: the default for `-ServerUrl`); update: the server the pre-flight check contacts |
 | `AI_MEMORY_PLUGIN_REF` | install/update | Release tag to download (default: the latest release) |
 | `REPO_TARBALL_URL` | install/update | Override the download URL; `https://` only, and needs `REPO_SHA256` |
 | `REPO_SHA256` | install/update | Expected sha256 of the `REPO_TARBALL_URL` archive |
-| `REMOVE_CONFIG` | uninstall (bash) | Set to `true` to delete `$HERMES_HOME/ai-memory.json` |
+| `REMOVE_CONFIG` | uninstall | Set to `true` to delete `$HERMES_HOME/ai-memory.json` (same as `-RemoveConfig`) |
+| `UPDATE_FROM_LOCAL` | update | Set to `true` to copy from the local clone instead of downloading (same as `-FromLocal`) |
 | `FORCE` | all scripts | Set to `true` to skip confirmation prompts (same as `--yes` / `-Yes`) |
-| `DRY_RUN` | all scripts | Set to `true` to enable dry-run mode (same as `--dry-run` / `-DryRun`) |
+| `DRY_RUN` | PowerShell scripts | Set to `true` to enable dry-run mode (same as `-DryRun`; the bash scripts take only `--dry-run`) |
+
+## Hook spool
+
+`spool.py` keeps hook events the server did not take: a failed `POST /hook`, or one raised while the client is paused. ai-memory answers `/hook` with 202 before it persists, so a failure there may or may not have been stored; the spool lets the batch endpoint decide.
+
+| Property | Value |
+|---|---|
+| Location | `$HERMES_HOME/.ai-memory-hook-spool/` |
+| Permissions | directory `0700`, files `0600`, created exclusively (`O_EXCL`) |
+| Contents | the hook URL and body; never the bearer token, which is read from the live config at drain time |
+| Replay | after each successful hook, through `POST /hook/batch` (up to 64 events or 512 KiB per batch); the acknowledgements are read even on HTTP 429 |
+| Identity | each event carries a random `ingest_key`, kept across replays, so the server skips one it already stored |
+| Expiry | 7 days, or 5 refusals by the server; a transport failure charges no attempt |
+
+Uninstalling does not remove the spool directory.
 
 ## Quality Gates
 

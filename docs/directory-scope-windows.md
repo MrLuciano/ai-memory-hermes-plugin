@@ -8,7 +8,8 @@ The locally installed Hermes source was inspected read-only:
   `tools.environments.local._msys_to_windows_path`, validates the directory,
   changes the launch directory, refreshes an inherited `TERMINAL_CWD`, and
   disables restoring the previous session directory.
-- `agent/agent_init.py:_memory_provider_init_kwargs` adds `cwd` to the memory
+- `agent/agent_init_memory_provider.py:_memory_provider_init_kwargs` (Hermes
+  v0.23.6, lines 153-154) adds `cwd` to the memory
   provider kwargs only when `agent.session_cwd` is set. The interactive CLI
   (`hermes chat`) builds `AIAgent` without it, so `cwd` is normally absent.
 - `_init_memory` passes those kwargs to `MemoryManager.initialize_all`, which
@@ -47,9 +48,13 @@ provider lock, without contacting the server or reading/writing memory:
 - `cwd_normalized`: native `Path` spelling after validation, or empty if invalid.
   This is not MSYS conversion, symlink canonicalization, or a cwd fallback.
 - `search_scope`, `workspace`, `project`.
-- `workspace_source` / `project_source`: `explicit`, `marker`, `derived`, or
+- `workspace_source` / `project_source`: `explicit`, `marker`, `derived`,
+  `default` (workspace only: a settings marker that pins no workspace), or
   empty.
-- `scope_known`, `writes_allowed`, `project_search_allowed`.
+- `remote_project`, `marker_project_mismatch`: the project the git remote
+  derives, and whether the marker names an unrelated one.
+- `scope_known`, `writes_allowed`, `project_search_allowed`,
+  `search_scope_fallback`.
 
 Inspect this method on the **already initialized instance** in a debugger or
 host integration. Do not initialize another live provider just to inspect it:
