@@ -265,7 +265,7 @@ curl "http://127.0.0.1:49374/admin/search?q=test"
 
 **Note:** `sync_turn` runs on a tracked background worker with error swallowing, so it never blocks the turn. Workers prefer Hermes' context-aware spawner and fall back to a daemon thread; `shutdown()` joins them under a bounded 5s deadline.
 
-### Writes or project recall stopped after 0.1.4
+### Writes or project recall stopped after 0.2.0
 
 **Cause:** A workspace-only `.ai-memory.toml` now derives its project from the checkout's git remote (or `basename(cwd)`) instead of failing closed. New pages go to the derived project, so pages written earlier under `hermes` / `hermes-default` are no longer returned by project-scoped recall. They still exist in ai-memory under the old project.
 
@@ -295,9 +295,9 @@ If the hits belong to a project you did not expect, check the resolved scope: a 
 
 ### Recall misses pages after upgrading
 
-**Cause:** Project-scoped recall follows the resolved project. If a workspace-only marker now derives a different project than the one used before 0.1.4, older pages are still stored under the previous project but are no longer searched.
+**Cause:** Project-scoped recall follows the resolved project. If a workspace-only marker now derives a different project than the one used before 0.2.0, older pages are still stored under the previous project but are no longer searched.
 
-**Fix:** Pin the old scope explicitly (see [Writes or project recall stopped after 0.1.4](#writes-or-project-recall-stopped-after-014)) or search globally (`search_scope=global`) to confirm the old pages still exist.
+**Fix:** Pin the old scope explicitly (see [Writes or project recall stopped after 0.2.0](#writes-or-project-recall-stopped-after-020)) or search globally (`search_scope=global`) to confirm the old pages still exist.
 
 ## Testing
 

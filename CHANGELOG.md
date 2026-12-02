@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-02
+
 ### Changed (breaking)
 
 - **Session directory fallback.** Hermes only passes `cwd` to a provider when `agent.session_cwd` is set, which the interactive CLI does not do, so the provider was normally read-only. It now resolves the session directory as `AI_MEMORY_CWD` > Hermes `cwd` kwarg > `agent.runtime_cwd.resolve_agent_cwd()` (guarded import). The directory must still be absolute and existing; there is no `os.getcwd()` fallback.
@@ -86,7 +88,7 @@
 - Rewrote `docs/directory-scope-windows.md` for the session-directory fallback and the new `scope_diagnostics()` provenance keys.
 - Corrected `docs/reference.md`: search hits expose `rank` (no `score`); `write_page` returns `page_id` with no `ok` field; handoff uses a 2.0s timeout and the empty-200-body no-handoff signal; `search` scope is all-or-nothing; `save_config` is documented with this provider's return value, not upstream's `-> None`.
 - Documented the workspace-only marker resolution, its authorization rule table, and the migration path to the derived project.
-- Updated the verified upstream contract to ai-memory 3.2.0 (3.x); stale 1.28.1 references in `tests/test_1281_compat.py` and `tests/conftest.py` are corrected without renaming files or tests. Bumped `plugin.yaml` and `pyproject.toml` to `0.1.4`.
+- Updated the verified upstream contract to ai-memory 3.2.0 (3.x); stale 1.28.1 references in `tests/test_1281_compat.py` and `tests/conftest.py` are corrected without renaming files or tests. Bumped `plugin.yaml` and `pyproject.toml` to `0.2.0`.
 
 ## [0.1.0] — 2026-07-03
 

@@ -129,7 +129,7 @@ An unusable directory resolves no scope and stays read-only. A project that is o
 
 ### Migration: workspace-only markers
 
-`.ai-memory.toml` marks `workspace` as required and `project` as optional. Before 0.1.4 the plugin required an explicit project, so the documented workspace-only marker silently made the session read-only (recall still worked, so the failure was invisible). The plugin now derives the project, which is a breaking change for existing data:
+`.ai-memory.toml` marks `workspace` as required and `project` as optional. Before 0.2.0 the plugin required an explicit project, so the documented workspace-only marker silently made the session read-only (recall still worked, so the failure was invisible). The plugin now derives the project, which is a breaking change for existing data:
 
 - New memories for a repository that previously resolved no project now land in the git-remote-derived ai-memory project (for example `acme-movvia`).
 - Anything previously written under `hermes` / `hermes-default` for such a repository is no longer found by project-scoped recall. Those pages still exist in ai-memory under the old project.
