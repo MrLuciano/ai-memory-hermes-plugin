@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from typing import Any
 
 # Import siblings relatively when Hermes loads this plugin as a package
 # (it registers the package shell and the siblings as module_name.<stem>,
@@ -40,10 +41,10 @@ def _hermes_home() -> str:
         return os.environ.get("HERMES_HOME", os.path.expanduser("~/.hermes"))
 
 
-def register(ctx: object) -> None:
+def register(ctx: Any) -> None:
     hermes_home = _hermes_home()
     # Share config validation/env precedence with initialize() and the CLI.
     config = load_config(hermes_home)
 
     provider = AiMemoryProvider(config=config)
-    ctx.register_memory_provider(provider)  # type: ignore[union-attr]
+    ctx.register_memory_provider(provider)

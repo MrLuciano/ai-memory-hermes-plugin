@@ -538,7 +538,8 @@ class AiMemoryClient:
     def status(self) -> dict[str, Any]:
         r = self._request("GET", "/admin/status", timeout=SEARCH_TIMEOUT)
         r.raise_for_status()
-        return r.json()
+        data = r.json()
+        return dict(data) if isinstance(data, dict) else {}
 
     def send_hook(
         self,

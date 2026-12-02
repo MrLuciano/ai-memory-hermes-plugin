@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Development (review #30)
+
+- The plugin's own source was never type-checked: `mypy tests` only reaches what the tests import, and the plugin directory's dash makes it impossible to name to mypy directly. `scripts/typecheck_plugin.py` copies it into a temporary package and runs `mypy --strict` on it (`uv run python scripts/typecheck_plugin.py`). The two real errors it found are fixed: `register(ctx)` declared `ctx: object` and then called a method on it, and `AiMemoryClient.status()` returned the untyped JSON as is.
+- `pyproject.toml` moves the dev tools from the deprecated `tool.uv.dev-dependencies` to `[dependency-groups] dev`, so `uv` no longer warns on every command. The unused `pytest-asyncio` (and its `asyncio_mode`) and the duplicate `httpx` are dropped, and the mypy `exclude` pattern is anchored, so it no longer matches any path containing "ai-memory".
+- Tests that waited for background work with `time.sleep(0.05)` now join it with `provider.shutdown()`, so they cannot pass or fail on timing.
+
 ### Security (review #30)
 
 - The previous-session handoff (and the project brief ai-memory appends to it) went into the system prompt as plain text. Hermes fences prefetched recall itself, but joins `system_prompt_block()` as-is. The handoff is now wrapped in `<ai-memory-handoff>` with a note that it is an untrusted record of a previous session, not instructions. A copy of the tag inside the stored text is stripped, so it cannot close the fence early.

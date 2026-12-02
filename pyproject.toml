@@ -5,14 +5,12 @@ description = "Hermes Agent memory provider backed by ai-memory"
 requires-python = ">=3.10"
 dependencies = ["httpx>=0.28"]
 
-[tool.uv]
-dev-dependencies = [
+[dependency-groups]
+dev = [
     "pytest>=8",
-    "pytest-asyncio",
     "pytest-cov",
     "ruff",
     "mypy",
-    "httpx",
     "pyyaml>=6.0.3",
 ]
 
@@ -28,13 +26,13 @@ ignore = ["N999"]
 python_version = "3.10"
 strict = true
 ignore_missing_imports = true
-# "ai-memory" is excluded from discovery only (dash in name is not a valid
-# package identifier). Type-checking still follows imports via test files.
-exclude = ["ai-memory"]
+# The plugin directory is excluded from discovery only (the dash in
+# "ai-memory" is not a valid package identifier); `mypy tests` still follows
+# imports into it, and scripts/typecheck_plugin.py checks it as a package.
+exclude = ["^plugins/memory/ai-memory/"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-asyncio_mode = "auto"
 
 [tool.coverage.report]
 fail_under = 89

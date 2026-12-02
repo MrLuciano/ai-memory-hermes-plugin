@@ -167,7 +167,7 @@ def test_prefetch_returns_empty_on_no_results(provider: AiMemoryProvider) -> Non
 def test_sync_turn_spawns_daemon(provider: AiMemoryProvider) -> None:
     provider._client.send_hook = MagicMock()
     provider.sync_turn("user msg", "assistant msg", session_id="sess-1")
-    time.sleep(0.05)
+    provider.shutdown()  # join the background worker: no timing guess
     provider._client.send_hook.assert_called_once()
 
 
@@ -176,21 +176,21 @@ def test_sync_turn_absorbs_extra_kwargs(provider: AiMemoryProvider) -> None:
     provider.sync_turn(
         "user msg", "assistant msg", session_id="sess-1", context="extra", extra_key="val"
     )
-    time.sleep(0.05)
+    provider.shutdown()  # join the background worker: no timing guess
     provider._client.send_hook.assert_called_once()
 
 
 def test_on_session_end_spawns_daemon(provider: AiMemoryProvider) -> None:
     provider._client.send_hook = MagicMock()
     provider.on_session_end([{"role": "user", "content": "hello"}])
-    time.sleep(0.05)
+    provider.shutdown()  # join the background worker: no timing guess
     provider._client.send_hook.assert_called_once()
 
 
 def test_on_session_end_absorbs_extra_kwargs(provider: AiMemoryProvider) -> None:
     provider._client.send_hook = MagicMock()
     provider.on_session_end([{"role": "user", "content": "hello"}], extra_key="val")
-    time.sleep(0.05)
+    provider.shutdown()  # join the background worker: no timing guess
     provider._client.send_hook.assert_called_once()
 
 

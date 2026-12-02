@@ -10,7 +10,6 @@ unchanged.
 from __future__ import annotations
 
 import json
-import time
 from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -335,7 +334,9 @@ def test_non_primary_context_skips_writes_and_handoff(
     offline_provider.on_memory_write("add", "memory", "# entry")
     offline_provider.sync_turn("prompt", "answer", session_id="sess-sub")
     offline_provider.on_session_end([{"role": "user", "content": "hi"}])
-    time.sleep(0.05)
+    # Join anything that WAS spawned, so a late write cannot slip past the
+    # assertions below.
+    offline_provider.shutdown()
 
     offline_provider._client.send_hook.assert_not_called()
     offline_provider._client.write_page.assert_not_called()
