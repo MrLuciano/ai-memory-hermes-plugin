@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Fixed (review of the verified-write path, #27)
+
+- `ai_memory_write` with `tags` sent as a string stored one tag per character. Tags are now coerced: a string is one tag, and non-string items are dropped.
+- `write_page(pinned=...)` has three states. `None` (the default) keeps the live pin or one declared in the body, `True` pins, and `False` unpins. Before, `pinned=False` could not remove a pin that was already on the page.
+- A write refused because the project scope is unknown, or because the run is not primary, now reports `unavailable: false`. The store is fine and `ai_memory_search` still works, but `unavailable: true` could make the model stop using ai-memory altogether.
+- A hook event raised while the client is paused (the 60s cooldown after three transport failures) is now spooled instead of dropped, and replayed by the next drain once the server answers. Before, a `pre-compact` checkpoint or a `session-end` sent during the cooldown was lost without a trace. This applies to every hook event. It was already the case before 0.3.0, but the `pre-compact` entry above relies on it.
+- Writes to the same page are serialised (one lock per workspace, project and canonical path). Two background mirror writes could interleave: the second read stale state, judged itself unchanged and skipped, and then the first landed, so the newest content was lost. Two writes queued at the same instant may still land in either order, as before verified writes.
+- A page saved before canonical paths, without `.md` (for example `_rules/x`), is updated in place. Writing `_rules/x.md` next to it left the old page live and never superseded, which is the duplicate canonical paths were meant to prevent. When the `.md` page does not exist, the legacy spelling is read (one extra read, only in that case), and the write, pin, no-op check and `existed` report use that page. The tool result names the page actually written.
+- After a write timeout, the read-back checks tags, tier and pin as well as the body. A tags-, tier- or pin-only change whose write was lost used to look already written, so it was reported as `recovered_after_timeout` and never resent. The no-op skip and the read-back now share one rule, the one ai-memory itself uses.
+- The read before a write no longer counts toward the client's failure breaker, and does not reset it either. Against a down server each write used to record two failures, so the client paused on the second write of a turn.
+- A write that times out is resent only when the read-back gives a definite answer. When the read-back also fails, the original timeout is reported instead of spending another 10s on a resend. The worst case for a tool call drops from about 24s to about 14s.
+- Native-memory mirror workers get a shutdown join budget of one read plus one write (12s). The generic 5s slice could cut off a mirror write that was still in flight.
+
 ### Added
 
 - `on_pre_compress` sends ai-memory's `pre-compact` hook event before Hermes compacts the context. Long-running sessions compact several times and rarely reach `session-end`, so their work never reached the wiki; the server now checkpoints `sessions/<id>.md` at every compaction without ending the session or writing a handoff. The payload is the session id only, because ai-memory 3.6.7 reads no transcript from a PreCompact body. The call has its own 2s timeout (`PRE_COMPACT_TIMEOUT`), runs on a tracked background worker, returns `""` (nothing is added to the summary prompt), is skipped without a write scope or in cron/subagent runs, and a failed delivery is spooled like any other hook event. The checkpoint goes to the session being compacted: Hermes rotates the id only afterwards, through `on_session_switch`, which the provider already follows. Ported from the fork by EmanuelNog (`9f05e8a`), with the payload reduced to what the server reads.
@@ -9,7 +22,7 @@
 ### Fixed
 
 - `ai_memory_search`, `ai_memory_write` and `ai_memory_status` report a store that cannot answer as a result instead of raising. Hermes wrapped the exception as `{"error": "Memory tool 'x' failed: <exception text>"}`, which for an httpx error is the request URL, search query included, and said nothing about whether to try again. The result is now `{"error", "ok": false, "unavailable", "retry", "reason"}`:
-  - `retry` is `true` only for the first transport failure before the client pauses, or an HTTP 5xx/429. It is `false` for a cooldown, no server URL, no write scope, an HTTP 4xx and invalid input.
+  - `retry` is `true` only for a transport failure before the client pauses (the first two of the three that trip the cooldown), or an HTTP 5xx/429. It is `false` for a cooldown, no server URL, no write scope, an HTTP 4xx and invalid input.
   - `reason` names only the exception type or HTTP status, never the server URL, the query, a credential or memory content.
   - `error` leads, so Hermes' metrics still count the call as failed.
   - An empty search query is refused locally without a request.

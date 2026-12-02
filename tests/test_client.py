@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any
 from unittest.mock import ANY, MagicMock
@@ -683,3 +684,293 @@ def test_a_write_that_times_out_twice_raises() -> None:
 def test_read_page_returns_none_for_a_missing_page() -> None:
     wiki = _FakeWiki()
     assert _wiki_client(wiki).read_page("x.md", "w", "p") is None
+
+
+# --- #27: tags shape, advisory reads, bounded timeout recovery ---
+
+
+@pytest.mark.parametrize(
+    ("tags", "sent"),
+    [
+        ("deploy", ["deploy"]),
+        (["a", 3, "", "b", None], ["a", "b"]),
+        (("x",), ["x"]),
+        ({"a": 1}, None),
+        ("   ", None),
+    ],
+)
+def test_tags_are_coerced_to_a_list_of_strings(tags: object, sent: list[str] | None) -> None:
+    """A model that sends tags="deploy" must not get one tag per character."""
+    wiki = _FakeWiki()
+    _wiki_client(wiki).write_page("x", "b", tags=tags, workspace="w", project="p")
+    assert wiki.writes[0].get("tags") == sent
+
+
+def test_failed_reads_do_not_trip_the_breaker() -> None:
+    """Against a down server each write is one failure, not two (read + write).
+
+    With the read counted, the client paused on the second write of a turn.
+    """
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    client = AiMemoryClient(AiMemoryConfig(server_url="http://x:49374"))
+    client._transport = httpx.MockTransport(handler)
+    for _ in range(2):
+        with pytest.raises(httpx.ConnectError):
+            client.write_page("x", "b", workspace="w", project="p")
+    assert client._consecutive_failures == 2
+    assert client.last_failure() == ""
+
+
+def test_a_read_does_not_clear_a_write_failure() -> None:
+    """A successful advisory read must not reset the count the writes built up."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/admin/read-page":
+            return httpx.Response(404, json={"error": "missing"})
+        raise httpx.ConnectError("write refused")
+
+    client = AiMemoryClient(AiMemoryConfig(server_url="http://x:49374"))
+    client._transport = httpx.MockTransport(handler)
+    for _ in range(3):
+        with pytest.raises(httpx.ConnectError):
+            client.write_page("x", "b", workspace="w", project="p")
+    assert client.last_failure().startswith("ConnectError")
+
+
+def test_a_timeout_with_an_unreadable_page_is_not_resent() -> None:
+    """Neither the write nor the read answered: resending would only cost another 10s."""
+    posts: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/admin/read-page":
+            if posts:
+                raise httpx.ReadTimeout("read timed out")
+            return httpx.Response(404, json={"error": "missing"})
+        posts.append(1)
+        raise httpx.ReadTimeout("write timed out")
+
+    client = AiMemoryClient(AiMemoryConfig(server_url="http://x:49374"))
+    client._transport = httpx.MockTransport(handler)
+    with pytest.raises(httpx.TimeoutException):
+        client.write_page("x", "b", workspace="w", project="p")
+    assert len(posts) == 1
+
+
+def test_a_timeout_with_the_page_known_absent_is_resent_once() -> None:
+    wiki = _FakeWiki()
+    wiki.timeouts = 1
+    result = _wiki_client(wiki).write_page("x", "b", workspace="w", project="p")
+    assert len(wiki.writes) == 2
+    assert result["page_id"] == "p1"
+
+
+# --- #27 finding 1: the timeout read-back checks the whole page state ---
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "frontmatter"),
+    [
+        ({"tags": ["a", "b"]}, {"tags": ["a"]}),
+        ({"tier": "episodic"}, {}),
+        ({"pinned": True}, {}),
+    ],
+)
+def test_a_lost_metadata_only_write_is_resent(
+    kwargs: dict[str, Any], frontmatter: dict[str, object]
+) -> None:
+    """Same body, new tags/tier/pin, POST lost: the body match alone is not success."""
+    wiki = _FakeWiki(_page("same", **frontmatter))
+    wiki.timeouts = 1
+    result = _wiki_client(wiki).write_page("x", "same", workspace="w", project="p", **kwargs)
+    assert len(wiki.writes) == 2
+    assert "recovered_after_timeout" not in result
+    assert result["page_id"] == "p1"
+
+
+def test_a_landed_metadata_only_write_is_recovered() -> None:
+    wiki = _FakeWiki(_page("same", tags=["a"]))
+    wiki.timeouts = 1
+    wiki.land_on_timeout = True
+    result = _wiki_client(wiki).write_page("x", "same", tags=["a", "b"], workspace="w",
+                                           project="p")
+    assert len(wiki.writes) == 1
+    assert result["recovered_after_timeout"] is True
+
+
+# --- #27 finding 2: a page saved before canonical paths is updated in place ---
+
+
+class _TwoPageWiki(_FakeWiki):
+    """A wiki keyed by path, to hold a legacy page next to the canonical one."""
+
+    def __init__(self, pages: dict[str, dict[str, object]]) -> None:
+        super().__init__()
+        self.pages = pages
+        self.read_paths: list[str] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/admin/read-page":
+            path = request.url.params["path"]
+            self.read_paths.append(path)
+            if self.fail_read:
+                raise httpx.ConnectError("read refused")
+            page = self.pages.get(path)
+            if page is None:
+                return httpx.Response(404, json={"error": "not found"})
+            return httpx.Response(200, json=page)
+        payload = json.loads(request.content)
+        self.writes.append(payload)
+        return httpx.Response(200, json={"page_id": "p1", "path": payload["path"]})
+
+
+def test_a_legacy_page_without_md_is_updated_in_place() -> None:
+    wiki = _TwoPageWiki({"_rules/x": _page("old rule", pinned=True)})
+    result = _wiki_client(wiki).write_page("_rules/x", "new rule", workspace="w", project="p")
+    assert wiki.read_paths == ["_rules/x.md", "_rules/x"]
+    assert wiki.writes[0]["path"] == "_rules/x"
+    assert wiki.writes[0]["pinned"] is True  # the legacy page's pin is kept too
+    assert result["path"] == "_rules/x"
+    assert result["existed"] is True
+    assert result["previous_chars"] == len("old rule")
+
+
+def test_a_legacy_page_holding_the_same_state_is_skipped() -> None:
+    wiki = _TwoPageWiki({"_rules/x": _page("same")})
+    result = _wiki_client(wiki).write_page("_rules/x", "same", workspace="w", project="p")
+    assert wiki.writes == []
+    assert result["unchanged"] is True
+    assert result["path"] == "_rules/x"
+
+
+def test_a_new_page_goes_to_the_canonical_path() -> None:
+    wiki = _TwoPageWiki({})
+    result = _wiki_client(wiki).write_page("_rules/x", "rule", workspace="w", project="p")
+    assert wiki.read_paths == ["_rules/x.md", "_rules/x"]
+    assert wiki.writes[0]["path"] == "_rules/x.md"
+    assert result["existed"] is False
+
+
+def test_the_canonical_page_wins_over_a_legacy_one() -> None:
+    wiki = _TwoPageWiki({"_rules/x.md": _page("canonical"), "_rules/x": _page("legacy")})
+    _wiki_client(wiki).write_page("_rules/x", "rule", workspace="w", project="p")
+    assert wiki.read_paths == ["_rules/x.md"]
+    assert wiki.writes[0]["path"] == "_rules/x.md"
+
+
+@pytest.mark.parametrize("path", ["_rules/x.md", "hermes-memory/memory.md"])
+def test_an_md_path_never_probes_a_legacy_spelling(path: str) -> None:
+    wiki = _TwoPageWiki({})
+    _wiki_client(wiki).write_page(path, "rule", workspace="w", project="p")
+    assert wiki.read_paths == [path]
+    assert wiki.writes[0]["path"] == path
+
+
+def test_a_failed_read_keeps_the_canonical_path() -> None:
+    wiki = _TwoPageWiki({"_rules/x": _page("legacy")})
+    wiki.fail_read = True
+    result = _wiki_client(wiki).write_page("_rules/x", "rule", workspace="w", project="p")
+    assert wiki.read_paths == ["_rules/x.md"]
+    assert wiki.writes[0]["path"] == "_rules/x.md"
+    assert "existed" not in result
+
+
+# --- #27 finding 4: writes to one page are serialised ---
+
+
+class _SlowFirstWrite(_FakeWiki):
+    """Holds the first POST until released, so a second write can race it."""
+
+    def __init__(self, page: dict[str, object] | None) -> None:
+        super().__init__(page)
+        self.in_post = threading.Event()
+        self.release = threading.Event()
+        self._first = True
+        self._guard = threading.Lock()
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/admin/write-page":
+            with self._guard:
+                first, self._first = self._first, False
+            if first:
+                self.in_post.set()
+                assert self.release.wait(5)
+        return super().__call__(request)
+
+
+def test_a_second_write_waits_instead_of_skipping_on_stale_state() -> None:
+    """Page holds A; write B is in flight; write A must not be skipped as unchanged.
+
+    Unlocked, the second write read A, judged itself a no-op and returned;
+    B then landed, and the newest content (A) was lost.
+    """
+    wiki = _SlowFirstWrite(_page("A"))
+    client = _wiki_client(wiki)
+    results: dict[str, dict[str, Any]] = {}
+
+    first = threading.Thread(
+        target=lambda: results.__setitem__(
+            "B", client.write_page("x", "B", workspace="w", project="p"))
+    )
+    second = threading.Thread(
+        target=lambda: results.__setitem__(
+            "A", client.write_page("x", "A", workspace="w", project="p"))
+    )
+    first.start()
+    assert wiki.in_post.wait(5)
+    second.start()
+    second.join(0.3)
+    assert second.is_alive(), "the second write must wait for the first"
+    wiki.release.set()
+    first.join(5)
+    second.join(5)
+
+    assert "unchanged" not in results["A"]
+    assert wiki.page is not None and wiki.page["body"] == "A"
+    assert [w["body"] for w in wiki.writes] == ["B", "A"]
+
+
+def test_a_write_to_another_page_is_not_blocked() -> None:
+    wiki = _SlowFirstWrite(None)
+    client = _wiki_client(wiki)
+    blocked = threading.Thread(
+        target=lambda: client.write_page("x", "B", workspace="w", project="p")
+    )
+    blocked.start()
+    assert wiki.in_post.wait(5)
+    # Same client, different page: completes while x is held.
+    assert client.write_page("y", "C", workspace="w", project="p")["page_id"] == "p1"
+    wiki.release.set()
+    blocked.join(5)
+
+
+def test_both_spellings_of_a_page_share_one_lock() -> None:
+    client = AiMemoryClient(AiMemoryConfig(server_url="http://x:49374"))
+    assert client._page_lock("w", "p", "x.md") is client._page_lock("w", "p", "x.md")
+    assert client._page_lock("w", "p", "x.md") is not client._page_lock("w", "p", "y.md")
+    assert client._page_lock("w", "p", "x.md") is not client._page_lock("w", "q", "x.md")
+
+
+# --- #27 finding 7: an explicit pinned=False unpins ---
+
+
+def test_an_explicit_unpin_is_sent_and_not_skipped() -> None:
+    wiki = _FakeWiki(_page("same", pinned=True))
+    result = _wiki_client(wiki).write_page("x", "same", pinned=False, workspace="w",
+                                           project="p")
+    assert len(wiki.writes) == 1
+    assert "pinned" not in wiki.writes[0]
+    assert "unchanged" not in result
+
+
+def test_an_explicit_unpin_overrides_a_body_declaration() -> None:
+    wiki = _FakeWiki()
+    _wiki_client(wiki).write_page("x", "---\npinned: true\n---\nbody", pinned=False,
+                                  workspace="w", project="p")
+    assert "pinned" not in wiki.writes[0]
+
+
+def test_the_default_keeps_the_live_pin() -> None:
+    wiki = _FakeWiki(_page("old", pinned=True))
+    _wiki_client(wiki).write_page("x", "new", workspace="w", project="p")
+    assert wiki.writes[0]["pinned"] is True

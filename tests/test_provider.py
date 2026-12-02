@@ -761,7 +761,9 @@ def test_write_tool_returns_the_canonical_path(provider: AiMemoryProvider) -> No
         provider.handle_tool_call("ai_memory_write", {"path": "/_rules\\x", "body": "b"})
     )
     assert result == {"ok": True, "path": "_rules/x.md", "written": "_rules/x.md"}
-    assert provider._client.write_page.call_args.kwargs["path"] == "_rules/x.md"
+    # The client gets the cleaned path without the forced suffix, so it can
+    # still find a legacy page saved as `_rules/x`; it adds `.md` itself.
+    assert provider._client.write_page.call_args.kwargs["path"] == "_rules/x"
 
 
 def test_write_tool_rejects_an_invalid_path_locally(provider: AiMemoryProvider) -> None:
@@ -852,3 +854,25 @@ def test_recall_leaves_a_hit_without_a_full_scope_unlabelled(
     provider._config.search_scope = "global"
     provider._client.search.return_value = [_hit(**scope)]
     assert provider.prefetch("index") == "Index (index.md): a hit & more"
+
+
+def test_a_mirror_write_gets_a_read_plus_write_join_budget(provider: AiMemoryProvider) -> None:
+    """Shutdown must wait long enough for the read before the mirror's write."""
+    from client import READ_TIMEOUT, WRITE_TIMEOUT
+
+    gate = threading.Event()
+    provider._client.write_page.side_effect = lambda **kwargs: gate.wait(1)
+    provider.on_memory_write("add", "memory", "# entry")
+    budgets = [worker.join_budget for worker in provider._worker_threads]
+    gate.set()
+    provider.shutdown()
+    assert budgets == [READ_TIMEOUT + WRITE_TIMEOUT]
+
+
+def test_write_tool_reports_a_legacy_page_it_updated(provider: AiMemoryProvider) -> None:
+    provider._client.write_page.return_value = {"page_id": "p1", "path": "_rules/x"}
+    result = json.loads(
+        provider.handle_tool_call("ai_memory_write", {"path": "_rules/x", "body": "b"})
+    )
+    assert result["path"] == "_rules/x"
+    assert result["written"] == "_rules/x"
