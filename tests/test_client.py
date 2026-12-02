@@ -795,3 +795,80 @@ def test_a_landed_metadata_only_write_is_recovered() -> None:
                                            project="p")
     assert len(wiki.writes) == 1
     assert result["recovered_after_timeout"] is True
+
+
+# --- #27 finding 2: a page saved before canonical paths is updated in place ---
+
+
+class _TwoPageWiki(_FakeWiki):
+    """A wiki keyed by path, to hold a legacy page next to the canonical one."""
+
+    def __init__(self, pages: dict[str, dict[str, object]]) -> None:
+        super().__init__()
+        self.pages = pages
+        self.read_paths: list[str] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/admin/read-page":
+            path = request.url.params["path"]
+            self.read_paths.append(path)
+            if self.fail_read:
+                raise httpx.ConnectError("read refused")
+            page = self.pages.get(path)
+            if page is None:
+                return httpx.Response(404, json={"error": "not found"})
+            return httpx.Response(200, json=page)
+        payload = json.loads(request.content)
+        self.writes.append(payload)
+        return httpx.Response(200, json={"page_id": "p1", "path": payload["path"]})
+
+
+def test_a_legacy_page_without_md_is_updated_in_place() -> None:
+    wiki = _TwoPageWiki({"_rules/x": _page("old rule", pinned=True)})
+    result = _wiki_client(wiki).write_page("_rules/x", "new rule", workspace="w", project="p")
+    assert wiki.read_paths == ["_rules/x.md", "_rules/x"]
+    assert wiki.writes[0]["path"] == "_rules/x"
+    assert wiki.writes[0]["pinned"] is True  # the legacy page's pin is kept too
+    assert result["path"] == "_rules/x"
+    assert result["existed"] is True
+    assert result["previous_chars"] == len("old rule")
+
+
+def test_a_legacy_page_holding_the_same_state_is_skipped() -> None:
+    wiki = _TwoPageWiki({"_rules/x": _page("same")})
+    result = _wiki_client(wiki).write_page("_rules/x", "same", workspace="w", project="p")
+    assert wiki.writes == []
+    assert result["unchanged"] is True
+    assert result["path"] == "_rules/x"
+
+
+def test_a_new_page_goes_to_the_canonical_path() -> None:
+    wiki = _TwoPageWiki({})
+    result = _wiki_client(wiki).write_page("_rules/x", "rule", workspace="w", project="p")
+    assert wiki.read_paths == ["_rules/x.md", "_rules/x"]
+    assert wiki.writes[0]["path"] == "_rules/x.md"
+    assert result["existed"] is False
+
+
+def test_the_canonical_page_wins_over_a_legacy_one() -> None:
+    wiki = _TwoPageWiki({"_rules/x.md": _page("canonical"), "_rules/x": _page("legacy")})
+    _wiki_client(wiki).write_page("_rules/x", "rule", workspace="w", project="p")
+    assert wiki.read_paths == ["_rules/x.md"]
+    assert wiki.writes[0]["path"] == "_rules/x.md"
+
+
+@pytest.mark.parametrize("path", ["_rules/x.md", "hermes-memory/memory.md"])
+def test_an_md_path_never_probes_a_legacy_spelling(path: str) -> None:
+    wiki = _TwoPageWiki({})
+    _wiki_client(wiki).write_page(path, "rule", workspace="w", project="p")
+    assert wiki.read_paths == [path]
+    assert wiki.writes[0]["path"] == path
+
+
+def test_a_failed_read_keeps_the_canonical_path() -> None:
+    wiki = _TwoPageWiki({"_rules/x": _page("legacy")})
+    wiki.fail_read = True
+    result = _wiki_client(wiki).write_page("_rules/x", "rule", workspace="w", project="p")
+    assert wiki.read_paths == ["_rules/x.md"]
+    assert wiki.writes[0]["path"] == "_rules/x.md"
+    assert "existed" not in result

@@ -132,7 +132,7 @@ def _same_body(left: Any, right: Any) -> bool:
     return str(left or "").strip() == str(right or "").strip()
 
 
-def normalise_page_path(path: str) -> str:
+def normalise_page_path(path: str, *, ensure_md: bool = True) -> str:
     """The canonical wiki path for ``path``: one live page per fact.
 
     ai-memory keys a page by its literal path, and its uniqueness index is
@@ -149,6 +149,9 @@ def normalise_page_path(path: str) -> str:
     which would point outside the wiki and is refused, like an empty path or a
     Windows drive prefix.
 
+    ``ensure_md=False`` returns the cleaned path without appending the
+    suffix: the spelling a page written before 0.3.0 may still live under.
+
     Raises ``ValueError`` for a path that cannot be made canonical.
     """
     text = str(path or "").strip().replace("\\", "/")
@@ -160,7 +163,7 @@ def normalise_page_path(path: str) -> str:
     text = "/".join(segments)
     if not text:
         raise ValueError("page path is empty")
-    if not text.lower().endswith(".md"):
+    if ensure_md and not text.lower().endswith(".md"):
         text += ".md"
     return text
 
@@ -378,6 +381,17 @@ class AiMemoryClient:
         tag_list = _coerce_tags(tags)
 
         known, existing = self._read_quietly(canonical, workspace, project)
+        bare = normalise_page_path(path, ensure_md=False)
+        if known and existing is None and bare != canonical:
+            # Before canonical paths, ``_rules/x`` was stored literally. Writing
+            # ``_rules/x.md`` next to it would leave the old page live and never
+            # superseded - the duplicate canonical paths exist to prevent. So a
+            # page that only exists under the legacy spelling is updated there.
+            # One extra read, and only when the ``.md`` page does not exist; a
+            # failed read leaves the write on the canonical path.
+            known, legacy = self._read_quietly(bare, workspace, project)
+            if legacy is not None:
+                canonical, existing = bare, legacy
         live = _frontmatter(existing)
         pin = bool(pinned or _declares_pinned(body) or live.get("pinned") is True)
 

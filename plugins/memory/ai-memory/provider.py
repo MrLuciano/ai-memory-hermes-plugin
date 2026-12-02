@@ -1244,10 +1244,15 @@ class AiMemoryProvider(MemoryProvider):
                 retry=False,
                 error="Write disabled: project scope is unknown or non-primary",
             )
+        raw_path = str(args.get("path") or "")
         try:
-            # Normalised here, not only in the client, so the tool result can
-            # name the page that was actually written: ``x`` lands as ``x.md``.
-            path = normalise_page_path(str(args.get("path") or ""))
+            # Validated here so a bad path is refused before any request, and
+            # so the result can name the canonical page (``x`` lands as
+            # ``x.md``). The client receives the cleaned path WITHOUT the
+            # forced suffix: it decides between ``x.md`` and a legacy ``x``
+            # written before canonical paths.
+            path = normalise_page_path(raw_path)
+            cleaned = normalise_page_path(raw_path, ensure_md=False)
         except ValueError as exc:
             # ValueError text here is our own message about the given path.
             return self._tool_failure(
@@ -1258,7 +1263,7 @@ class AiMemoryProvider(MemoryProvider):
             return refused
         try:
             result = context.client.write_page(
-                path=path,
+                path=cleaned,
                 body=args.get("body", ""),
                 tags=args.get("tags"),
                 workspace=context.workspace,
@@ -1269,8 +1274,11 @@ class AiMemoryProvider(MemoryProvider):
             return self._failure_from(exc, context.client)
         if not (result.get("ok", False) or result.get("page_id")):
             return result
-        # ``written`` is kept for callers of the original result shape.
-        response: dict[str, Any] = {"ok": True, "path": path, "written": path}
+        # The client may have written a legacy page saved without ``.md``
+        # instead of ``path``; report the page actually written. ``written``
+        # is kept for callers of the original result shape.
+        written = str(result.get("path") or path)
+        response: dict[str, Any] = {"ok": True, "path": written, "written": written}
         # What the client learned around the write: whether this updated an
         # existing page (and how long it was), whether nothing needed writing,
         # and whether a timeout was resolved by reading the page back. Sizes

@@ -129,7 +129,7 @@ Returns `{ path, workspace, project, title, body, frontmatter, served_from?, exp
 
 Both scope fields are required by the server. The plugin fails locally with a clear error rather than sending an incomplete body the server would reject with 422.
 
-The path is normalised first. The live page is then read, so that:
+The path is normalised first. The live page is then read. If the `.md` page does not exist but a page saved before canonical paths does (`_rules/x` for `_rules/x.md`), that legacy page is updated in place instead of being left live next to a new one. Then:
 
 - **a pin survives**. ai-memory removes a pin that a write does not resend, so `pinned` is sent when the live page is pinned or the body's own frontmatter declares `pinned: true`;
 - **a write that would change nothing is skipped**: same body, tags, tier and pin as the live page. A tags-only or tier-only change is still written;
