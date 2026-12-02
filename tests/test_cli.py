@@ -9,17 +9,48 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
+def _subcommand_group(parser: argparse.ArgumentParser) -> dict[str, object]:
+    """The subparser group register_cli created on the parser."""
+    for action in parser._actions:
+        choices = getattr(action, "choices", None)
+        if choices:
+            return dict(choices)
+    raise AssertionError("register_cli created no subcommand group")
+
+
 def test_register_cli_creates_subcommands() -> None:
+    """The tree must build on the object Hermes actually passes.
+
+    Hermes passes the plugin's own ArgumentParser
+    (hermes_cli/main.py::_attach_plugin_cli_command), NOT a
+    _SubParsersAction. The previous test passed a _SubParsersAction - the
+    shape the plugin assumed rather than the one it receives - so it
+    validated the assumption against itself and the CLI was never reachable.
+    """
     from cli import register_cli
 
-    parser = argparse.ArgumentParser()
-    subparsers = parser.add_subparsers(dest="command")
-    register_cli(subparsers)
-    assert subparsers.choices is not None
-    assert "status" in subparsers.choices
-    assert "config" in subparsers.choices
-    assert "config-set" in subparsers.choices
-    assert "link" in subparsers.choices
+    parser = argparse.ArgumentParser(prog="hermes ai-memory")
+    register_cli(parser)
+    choices = _subcommand_group(parser)
+    assert "status" in choices
+    assert "config" in choices
+    assert "config-set" in choices
+    assert "link" in choices
+
+
+def test_register_cli_matches_the_hermes_call_shape() -> None:
+    """Reproduce Hermes' call exactly: an ArgumentParser, then dispatch."""
+    from cli import register_cli
+
+    parser = argparse.ArgumentParser(prog="hermes ai-memory")
+    # This raised AttributeError: 'ArgumentParser' object has no attribute
+    # 'add_parser' before the fix.
+    register_cli(parser)
+
+    # Hermes dispatches as args.func(args) (hermes_cli/main.py).
+    args = parser.parse_args(["status"])
+    assert callable(args.func)
+    assert args.ai_memory_command == "status"
 
 
 def test_cmd_status_reachable(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
@@ -203,10 +234,9 @@ def _build_fake_tarball(dest: Path, plugin_dir: Path) -> None:
 def test_cmd_update_registers_update_subcommand() -> None:
     from cli import register_cli
 
-    parser = argparse.ArgumentParser()
-    subparsers = parser.add_subparsers(dest="command")
-    register_cli(subparsers)
-    assert "update" in subparsers.choices
+    parser = argparse.ArgumentParser(prog="hermes ai-memory")
+    register_cli(parser)
+    assert "update" in _subcommand_group(parser)
 
 
 def test_cmd_update_not_installed(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:

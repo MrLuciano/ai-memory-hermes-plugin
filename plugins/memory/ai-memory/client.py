@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -12,10 +16,14 @@ import httpx
 # sys.path, so these modules cannot shadow a host module of the same name.
 try:
     from . import spool as hook_spool
-    from .config import AiMemoryConfig, marker_briefing
+    from .config import AiMemoryConfig, marker_briefing, marker_routing
 except ImportError:  # pragma: no cover - exercised by the standalone path
     import spool as hook_spool  # type: ignore[no-redef]
-    from config import AiMemoryConfig, marker_briefing  # type: ignore[no-redef]
+    from config import (  # type: ignore[no-redef]
+        AiMemoryConfig,
+        marker_briefing,
+        marker_routing,
+    )
 
 log = logging.getLogger("ai-memory")
 
@@ -59,6 +67,9 @@ class AiMemoryClient:
         # spool; the provider sets it from the Hermes profile directory.
         self._spool_dir: Path | None = None
         self._draining = False
+        # Per-client event counter, used to mint a stable retry identity.
+        self._lock = threading.Lock()
+        self._event_seq = 0
 
     def last_failure(self) -> str:
         """Transport failure pausing this client, or ``""`` while it is healthy."""
@@ -131,7 +142,7 @@ class AiMemoryClient:
         (``serve.rs:1873``), both off by default — so it 404s on a default
         install, which is why we do not use it.
 
-        Contract re-verified against ai-memory 3.2.0 (3.x); the route and
+        Contract re-verified against ai-memory 3.6.7 (3.x); the route and
         response shape below are unchanged from 1.28.1.
 
         Scope is all-or-nothing. ai-memory resolves a project *within* a
@@ -225,9 +236,28 @@ class AiMemoryClient:
             params["cwd"] = cwd
         if session_id:
             params["session_id"] = session_id
+        # Forward the marker's routing params. Upstream documents this as a
+        # contract (docs/marker-file.md): hook capture and handoff lookup send
+        # the same set, and the delivery flags in particular are honoured only
+        # when the CLIENT sends them - the server stores no per-project copy.
+        if cwd:
+            for key, value in marker_routing(cwd).items():
+                if key in ("briefing", "briefing_budget"):
+                    # The briefing pair belongs to the handoff fetch.
+                    continue
+                params.setdefault(key, value)
         body: dict[str, Any] = {}
         if payload:
             body = payload
+        # A stable retry identity for this event. ai-memory claims the key
+        # and the observation in one transaction, so a replay of a spooled
+        # event is recognised instead of stored twice
+        # (docs/external-lifecycle.md: "Stable retry identity"). The key is
+        # derived from stable event identity only - never from prompt content -
+        # and is carried in the query so it survives the spool round trip.
+        ingest_key = self._ingest_key(event, session_id)
+        if ingest_key:
+            params["ingest_key"] = ingest_key
         # The full request URL, as the spool records it: the batch endpoint
         # reads the query for the event name and scope.
         request_url = self._hook_url(params)
@@ -251,9 +281,40 @@ class AiMemoryClient:
         # The server is reachable again: deliver whatever was spooled.
         self.drain_spool()
 
+    def _ingest_key(self, event: str, session_id: str) -> str:
+        """A stable retry identity for one hook event.
+
+        ai-memory dedupes on this key across a replay: the server claims the
+        key and the observation in one transaction, so a spooled event that is
+        re-sent after a failure is skipped rather than stored twice
+        (docs/external-lifecycle.md, "Stable retry identity").
+
+        The identity is the event name, the session and a per-client
+        sequence - never prompt content, which would make two genuinely
+        different events collide. Keys accept 1-64 ASCII letters, digits, "_"
+        or "-", so the components are hashed to stay within that.
+        """
+        with self._lock:
+            self._event_seq += 1
+            seq = self._event_seq
+        identity = json.dumps(
+            ["hermes-provider-v1", event, session_id, seq], separators=(",", ":")
+        )
+        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        return digest[:64]
+
     def _hook_url(self, params: dict[str, str]) -> str:
-        """The absolute hook URL for a set of query parameters."""
-        query = "&".join(f"{key}={value}" for key, value in params.items() if value)
+        """The absolute hook URL for a set of query parameters.
+
+        The values are percent-encoded: the batch endpoint re-parses the query
+        itself, so a workspace or cwd containing "&", "#" or "+" would
+        otherwise be split into different parameters.
+        """
+        query = "&".join(
+            f"{quote(key, safe='')}={quote(value, safe='')}"
+            for key, value in params.items()
+            if value
+        )
         return f"{self._base}/hook?{query}"
 
     def _spool_event(self, url: str, body: dict[str, Any]) -> None:
@@ -285,17 +346,28 @@ class AiMemoryClient:
             r = self._request(
                 "POST", "/hook/batch", json=items, timeout=DRAIN_TIMEOUT
             )
-            r.raise_for_status()
         except Exception:
+            # A transport failure charges no attempt: the events stay spooled
+            # and the next drain retries them.
             log.warning("ai-memory: could not drain the hook spool", exc_info=True)
             return 0
         finally:
             self._draining = False
+        # Read the acknowledgements even on a partial failure. A saturated
+        # batch answers 429 with a VALID ack body listing the indices it
+        # already committed, and upstream documents exactly this: "Inspect
+        # acknowledgements even on HTTP 429 or a partial failure"
+        # (docs/external-lifecycle.md). Discarding the body would re-send
+        # events the server already stored.
         try:
             ack = r.json()
         except ValueError:
             log.warning("ai-memory: the hook batch drain returned no JSON")
             return 0
+        if r.status_code >= 400:
+            log.warning(
+                "ai-memory: the hook batch drain was refused with HTTP %s", r.status_code
+            )
         accepted = self._acknowledged_indices(ack, len(items))
         # Only the acknowledged prefix is removed; anything past it stays
         # spooled for the next drain.
@@ -336,6 +408,10 @@ class AiMemoryClient:
         params: dict[str, str] = {"agent": agent}
         if cwd:
             params["cwd"] = cwd
+            # The marker's routing params, the same set the hook request
+            # sends (docs/marker-file.md).
+            for key, value in marker_routing(cwd).items():
+                params.setdefault(key, value)
             briefing = marker_briefing(cwd)
             if briefing.get("inject_on_session_start", "").lower() in ("1", "true", "yes", "on"):
                 # ai-memory only appends the project brief (pinned/_rules_/
@@ -352,7 +428,7 @@ class AiMemoryClient:
         if r.status_code == 404:
             return None
         r.raise_for_status()
-        # ai-memory 3.x (verified against 3.2.0) returns the handoff as a
+        # ai-memory 3.x (verified against 3.6.7) returns the handoff as a
         # markdown block, not a JSON envelope: r.json() raised here on every
         # call.
         text = (r.text or "").strip()

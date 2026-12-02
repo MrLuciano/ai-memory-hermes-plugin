@@ -13,6 +13,12 @@ log = logging.getLogger(__name__)
 
 DEFAULT_SERVER_URL = "http://127.0.0.1:49374"
 
+# ai-memory's server-side default workspace, applied whenever the client
+# sends no workspace of its own (core::DEFAULT_WORKSPACE_NAME, "default").
+# The plugin resolves the same value locally so it can authorize a write
+# without guessing at a name the server would have chosen anyway.
+DEFAULT_WORKSPACE_NAME = "default"
+
 # Env vars the plugin honours; each one overrides the JSON file below it.
 _ENV_MAP: dict[str, str] = {
     "AI_MEMORY_SERVER_URL": "server_url",
@@ -275,9 +281,14 @@ _MARKER_QUOTED_SETTINGS: tuple[str, ...] = (
 _MARKER_FLAG_SETTINGS: tuple[str, ...] = (
     "default_global",
     "inject_on_session_start",
+    "inject_on_subagent_start",
     "max_chars",
     "contribute",
     "consume",
+    "deliver_on_session_start",
+    "inbox_notice_on_prompt",
+    "default_result_limit",
+    "min_relevance",
 )
 
 
@@ -385,6 +396,144 @@ def marker_briefing(cwd: str) -> dict[str, str]:
     }
 
 
+def marker_routing(cwd: str) -> dict[str, str]:
+    """The routing query params the nearest settings marker declares.
+
+    Upstream documents this as a contract: "hook capture and handoff lookup
+    send the same ``cwd``, ``workspace``, ``project``, ``project_strategy``,
+    ``drop_subagent``, ``default_global``, ``briefing``, ``briefing_budget``,
+    ``profile_contribute``, ``profile_consume``, ``default_result_limit``,
+    ``min_relevance``, ``handoff``, and ``recovery`` query params to the
+    server as applicable" (docs/marker-file.md).
+
+    The two DELIVERY flags matter most: the server gates the session-start
+    handoff and the transcript recovery on the value the CLIENT sends
+    (router.rs:2317-2351) - there is no per-project stored flag - so a
+    repository that sets ``[handoff] deliver_on_session_start = false`` is
+    ignored unless the client forwards it.
+
+    Values are encoded the way upstream encodes them: a delivery flag becomes
+    "1" or "0" (``delivery_flag_value``), and every other flag keeps its
+    marker text. Absent params are omitted rather than sent empty.
+    """
+    directory = validated_directory(cwd)
+    if directory is None:
+        return {}
+    boundary, _ = _marker_pinned_scope(directory)
+    if not boundary:
+        return {}
+    try:
+        text = (directory / _MARKER_FILENAME).read_text(encoding="utf-8-sig")
+    except OSError:
+        return {}
+
+    params: dict[str, str] = {}
+
+    def flag(key: str) -> str:
+        return _parse_marker_flag(text, key)
+
+    # Delivery flags: truthy -> "1", falsy -> "0".
+    # The handoff flag is read OUTSIDE its section, so a [recovery] block
+    # cannot disable handoffs; the recovery flag is read INSIDE [recovery]
+    # (marker.rs:1511-1517). Both sections name the key
+    # "deliver_on_session_start".
+    handoff_raw = _parse_section_flag(text, "handoff", "deliver_on_session_start", exclude=True)
+    if handoff_raw:
+        params["handoff"] = "0" if _is_falsy(handoff_raw) else "1"
+    recovery_raw = _parse_section_flag(text, "recovery", "deliver_on_session_start", exclude=False)
+    if recovery_raw:
+        params["recovery"] = "0" if _is_falsy(recovery_raw) else "1"
+
+    # Straight pass-through flags.
+    for marker_key, param in (
+        ("project_strategy", "project_strategy"),
+        ("drop_subagent_captures", "drop_subagent"),
+        ("default_global", "default_global"),
+        ("default_result_limit", "default_result_limit"),
+        ("min_relevance", "min_relevance"),
+        ("max_chars", "briefing_budget"),
+        ("contribute", "profile_contribute"),
+        ("consume", "profile_consume"),
+    ):
+        value = flag(marker_key)
+        if value:
+            params[param] = value
+
+    # The briefing opt-in is forwarded on the handoff fetch only. The server
+    # reads it TRUTHILY - only "1", "true", "yes" and "on" enable it - so a
+    # falsy marker value must not be forwarded at all, or the server would
+    # treat "off" as enabled (payload.rs:409-413).
+    briefing = flag("inject_on_session_start")
+    if _is_truthy(briefing):
+        params["briefing"] = briefing
+
+    # Identity: a remote-backed checkout routes by identity, so a repository
+    # that declares one must have it forwarded or its captures split from
+    # the native hooks'.
+    identity = _parse_marker_key(text, "identity")
+    if identity:
+        params["identity"] = identity
+    style = _parse_marker_key(text, "identity_style")
+    if identity and style:
+        params["identity_style"] = style
+
+    return params
+
+
+def _parse_section_flag(
+    text: str, section: str, key: str, *, exclude: bool = False
+) -> str:
+    """Read ``key`` from one section of a marker file.
+
+    Mirrors upstream's ``parse_scoped_flag_in`` (marker.rs:1519-1542): a
+    ``[section]`` header switches the lookup on or off, and ``exclude=True``
+    means the key is looked for OUTSIDE that section - the first match
+    anywhere else wins.
+
+    Upstream uses the exclude form for the handoff flag so a ``[recovery]``
+    block cannot disable handoffs, and the plain form for the recovery flag
+    so only a ``[recovery]`` block can disable recovery.
+    """
+    in_section = False
+    for line in text.splitlines():
+        trimmed = line.lstrip("\ufeff").strip()
+        header = trimmed.split("#", 1)[0].strip()
+        if header.startswith("[") and header.endswith("]"):
+            in_section = header[1:-1].strip() == section
+            continue
+        if in_section == exclude:
+            # Inside the excluded section (exclude=True), or outside the
+            # wanted section (exclude=False).
+            continue
+        if not trimmed.startswith(key):
+            continue
+        rest = trimmed[len(key):].lstrip()
+        if not rest.startswith("="):
+            continue
+        value = rest[1:].split("#", 1)[0].strip().strip('"')
+        if value:
+            return value
+    return ""
+
+
+def _is_truthy(value: str) -> bool:
+    """Whether a marker flag value is truthy, matching upstream.
+
+    Upstream matches exactly "1", "true", "yes" and "on", case-insensitively
+    (payload.rs:409-413).
+    """
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _is_falsy(value: str) -> bool:
+    """Whether a marker flag value is falsy, matching upstream's ``is_falsy``.
+
+    Upstream matches exactly "0", "false", "no" and "off"
+    (marker.rs:1551-1556) - an EMPTY value is not among them.
+    """
+    return value.strip().lower() in ("0", "false", "no", "off")
+
+
 def resolve_scope(
     cwd: str, *, explicit_workspace: str = "", explicit_project: str = ""
 ) -> dict[str, str]:
@@ -407,7 +556,7 @@ def resolve_scope(
     if directory is None:
         return {}
 
-    _, pinned = _marker_pinned_scope(directory)
+    boundary_found, pinned = _marker_pinned_scope(directory)
 
     workspace = explicit_workspace.strip()
     if workspace:
@@ -415,6 +564,14 @@ def resolve_scope(
     elif pinned.get("workspace"):
         workspace = pinned["workspace"]
         workspace_source = "marker"
+    elif boundary_found:
+        # The nearest marker IS a settings boundary but pins no workspace.
+        # Upstream sends no workspace either, and its server then applies
+        # DEFAULT_WORKSPACE_NAME. Resolving the same value here keeps the
+        # plugin's scope - and the project it writes to - identical to what
+        # the native hook clients would produce.
+        workspace = DEFAULT_WORKSPACE_NAME
+        workspace_source = "default"
     else:
         workspace = ""
         workspace_source = ""

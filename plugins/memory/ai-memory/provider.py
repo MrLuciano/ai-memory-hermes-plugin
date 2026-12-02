@@ -64,8 +64,8 @@ _PREFETCH_RESULTS = 3
 _PREFETCH_CACHE_MAX = 8
 
 # Bounded drain for our own background workers at shutdown. Hermes' own drain
-# is bounded at 5s (_SYNC_DRAIN_TIMEOUT_S, agent/memory_manager.py:41) and only
-# covers its executor (_drain_sync_executor, agent/memory_manager.py:870-905);
+# is bounded at 5s (_SYNC_DRAIN_TIMEOUT_S, agent/memory_manager.py:42) and only
+# covers its executor (_drain_sync_executor, agent/memory_manager.py:928-946);
 # it cannot see the threads this provider spawns, so shutdown() joins them here.
 _SHUTDOWN_JOIN_TIMEOUT = 5.0
 # The session-end POST is issued with the client's longer SESSION_END_TIMEOUT
@@ -314,8 +314,8 @@ class AiMemoryProvider(MemoryProvider):
         """The session working directory and where it came from.
 
         Hermes only adds ``cwd`` to the init kwargs when ``agent.session_cwd``
-        is truthy (agent/agent_init.py:1294-1295); the interactive CLI builds
-        ``AIAgent`` without it (hermes_cli/cli_agent_setup_mixin.py:695-744),
+        is truthy (agent/agent_init_memory_provider.py:153-154); the interactive CLI builds
+        ``AIAgent`` without it (hermes_cli/cli_agent_setup_mixin.py:693),
         so ``cwd`` is normally absent on ``hermes chat``. Follow upstream's
         guidance (website/docs/developer-guide/memory-provider-plugin.md:
         134-139) and ask ``agent.runtime_cwd.resolve_agent_cwd()``, guarded so
@@ -491,15 +491,25 @@ class AiMemoryProvider(MemoryProvider):
 
         Both fields must be non-empty. The project must be operator-pinned
         (``explicit``/``marker``) or derived from a workspace that is itself
-        explicit/marker (upstream's workspace-only marker shape). A project
-        that is only the dataclass default, or only derived from an unmarked
-        directory, has no provenance and stays fail-closed.
+        explicit/marker/default (upstream's workspace-only marker shape). A
+        project that is only the dataclass default, or only derived from an
+        unmarked directory, has no provenance and stays fail-closed.
+
+        ``default`` is the workspace upstream's server applies when the
+        client sends none (core::DEFAULT_WORKSPACE_NAME). A marker that IS a
+        settings boundary but pins no workspace therefore resolves to that
+        default - the same scope the native hook clients would produce - and
+        its derived project is authorized.
         """
         if not workspace.strip() or not project.strip():
             return False
         if project_source in ("explicit", "marker"):
             return True
-        return project_source == "derived" and workspace_source in ("explicit", "marker")
+        return project_source == "derived" and workspace_source in (
+            "explicit",
+            "marker",
+            "default",
+        )
 
     def scope_diagnostics(self) -> dict[str, Any]:
         """Allowlisted local state only: no network, secrets, or memory content.
@@ -640,6 +650,23 @@ class AiMemoryProvider(MemoryProvider):
         return self._format_recall(hits)
 
     @staticmethod
+    def _plain_snippet(snippet: str) -> str:
+        """The snippet as plain text, for injection into the model's context.
+
+        ai-memory serves a search snippet as HTML: the FTS highlight markers
+        become ``<mark>``/``</mark>`` and the page text is HTML-escaped
+        (``&amp;``, ``&lt;``, ``&gt;``, ``&quot;``, ``&#39;``) - see
+        ``highlighted_snippet_html`` in upstream's store reader. Injecting that
+        verbatim showed the model raw markup, so the highlight tags are
+        dropped and the entities are decoded.
+        """
+        import html
+        import re
+
+        text = re.sub(r"</?mark>", "", snippet)
+        return html.unescape(text)
+
+    @staticmethod
     def _format_recall(hits: list[dict[str, Any]]) -> str:
         """One block per hit, labelled with its page path when the server sends one.
 
@@ -648,7 +675,7 @@ class AiMemoryProvider(MemoryProvider):
         """
         lines: list[str] = []
         for hit in hits:
-            snippet = str(hit.get("snippet", ""))
+            snippet = AiMemoryProvider._plain_snippet(str(hit.get("snippet", "")))
             title = str(hit.get("title", ""))
             path = str(hit.get("path", ""))
             label = f"{title} ({path})" if title and path else (path or title)
@@ -761,7 +788,8 @@ class AiMemoryProvider(MemoryProvider):
             _do, name="ai-memory-session-end", join_budget=_SESSION_END_JOIN_TIMEOUT
         )
 
-    # Hermes announces built-in memory writes as add|replace|remove; write and
+    # Hermes announces add|replace|remove (and patch, which it rewrites to
+    # replace before the provider sees it); write and
     # append are kept as synonyms for older callers of this hook.
     _MIRRORED_ACTIONS = ("add", "replace", "write", "append")
     _REPLACED_HEADING = "## Substituído"
@@ -841,8 +869,9 @@ class AiMemoryProvider(MemoryProvider):
 
         # Hermes calls this INLINE in the tool loop (agent/memory_manager.py:
         # 744-761); a 10s write timeout there would stall the user's turn.
-        # Mirror on a tracked background thread, like the bundled byterover
-        # provider does for memory writes.
+        # Mirror on a tracked background thread, so a slow server cannot
+        # stall the tool loop. (The bundled byterover provider used to do the
+        # same; it was removed in Hermes v0.23.6.)
         self._spawn_worker(_do, name="ai-memory-memory-write")
 
     def on_session_switch(
@@ -948,8 +977,8 @@ class AiMemoryProvider(MemoryProvider):
 
         Hermes calls ``on_session_end`` and then ``shutdown_all()``; its drain
         is bounded at 5s (``_SYNC_DRAIN_TIMEOUT_S``,
-        agent/memory_manager.py:41) and only covers the manager's own executor
-        (``_drain_sync_executor``, agent/memory_manager.py:870-905). It cannot
+        agent/memory_manager.py:42) and only covers the manager's own executor
+        (``_drain_sync_executor``, agent/memory_manager.py:928-946). It cannot
         see our threads, so join them here.
 
         Workers are joined longest-budget-first so the session-end POST (which
