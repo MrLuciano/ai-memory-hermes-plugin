@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.2.2] — 2026-12-02
+
+### Fixed
+
+- The plugin no longer puts its own directory on `sys.path`, and its modules are no longer importable as bare top-level names. Sibling imports are relative when Hermes loads the plugin as a package, with an absolute fallback for standalone use. A plugin directory at the front of `sys.path` made a bare `cli` import resolve to the plugin's `cli.py` instead of Hermes' own top-level `cli` module, whose lazy imports (`from cli import save_config_value`) then failed. `config`, `client` and `provider` are equally generic names and could collide the same way.
+- New installs default to `search_scope=project`, so recall no longer pulls every project on the server into the turn. On a server shared with other projects, including a client's, the previous default was a confidentiality problem rather than noise. An existing config file without the key keeps `global`, so no current install changes silently, and `hermes ai-memory config` now prints a notice when the effective mode is `global`. A project scope that cannot be resolved falls back to the global search instead of returning an error, so recall never goes dark; `scope_diagnostics()` reports it as `search_scope_fallback`.
+
 ## [0.2.1] — 2026-12-02
 
 ### Fixed
