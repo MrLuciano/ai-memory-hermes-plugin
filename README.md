@@ -251,7 +251,7 @@ tests/
 - ai-memory server (HTTP API at port 49374)
 - `httpx >= 0.28`
 
-The HTTP contract (routes, event names, the `prompt` body field, markdown handoff, Bearer auth and the `counts` status keys) is verified against ai-memory **3.2.0 (3.x)**.
+The HTTP contract (routes, event names, the `prompt` body field, markdown handoff, Bearer auth and the `counts` status keys) is verified against ai-memory **3.6.7 (3.x)**.
 
 ## Deployment
 

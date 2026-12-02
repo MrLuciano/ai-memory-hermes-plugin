@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `hermes ai-memory` now works. `register_cli` received a `_SubParsersAction`, but Hermes passes the plugin's own `ArgumentParser` (`hermes_cli/main.py::_attach_plugin_cli_command`), so every call raised `AttributeError` - swallowed at debug level - and the command was left with no subcommands. The subcommands now live under a subparser group, as the upstream docs show. The test that missed it passed the assumed shape rather than the one Hermes sends.
+- The marker's settings-boundary key set now matches upstream's `declares_more_than_capture`: `inject_on_subagent_start`, `deliver_on_session_start`, `inbox_notice_on_prompt`, `default_result_limit` and `min_relevance` are boundaries too. A marker using one of them was transparent to us, so the walk continued to a parent marker or found nothing and the session fell back to `hermes-default`.
+- A marker that IS a settings boundary but pins no workspace now resolves to ai-memory's default workspace (`default`), the same scope the native hook clients produce. Previously the workspace stayed unresolved and every write for such a repository was disabled.
+- The hook-batch drain reads the acknowledgement body even on HTTP 429. A saturated batch answers 429 with a valid partial ack listing the indices it already committed, and upstream documents reading it; the acknowledgements were discarded, so committed events were re-sent and duplicated.
+- Spooled hook events now carry a stable `ingest_key`, so ai-memory recognises a replay instead of storing it twice. The key is derived from the event name, the session and a per-client counter - never from prompt content.
+- The marker's routing params are forwarded on the hook and handoff requests, as upstream documents: `project_strategy`, `drop_subagent`, `default_global`, `profile_contribute`, `profile_consume`, `default_result_limit`, `min_relevance`, the `handoff` and `recovery` delivery flags, and the identity set. The delivery flags are honoured only when the client sends them - the server stores no per-project copy - so a repository that opted out of the session-start handoff was previously ignored.
+- Search snippets are decoded before injection. ai-memory serves them as HTML (`<mark>` tags and escaped entities); the markup was reaching the model verbatim.
+- The hook URL is percent-encoded, so a workspace or cwd containing `&`, `#` or `+` is no longer re-parsed into different parameters by the batch endpoint.
+- Version references and upstream citations updated for ai-memory 3.6.7 and Hermes 0.23.6.
+
 ## [0.2.3] — 2026-12-02
 
 ### Added

@@ -55,7 +55,7 @@ The wizard sets `memory.provider: ai-memory` and prompts for server URL, API key
 ```bash
 hermes ai-memory status
 # → ai-memory server: reachable
-#   Version:      3.2.0
+#   Version:      3.6.7
 #   Pages:        42
 #   Sessions:     7
 #   Observations: 318

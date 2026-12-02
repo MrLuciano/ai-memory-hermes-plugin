@@ -46,7 +46,24 @@ def _hermes_home(args: argparse.Namespace) -> str:
         return os.environ.get("HERMES_HOME", os.path.expanduser("~/.hermes"))
 
 
-def register_cli(subparsers: argparse._SubParsersAction) -> None:
+def register_cli(parser: argparse.ArgumentParser) -> None:
+    """Build the ``hermes ai-memory`` argparse tree.
+
+    Hermes passes THIS plugin's own ``ArgumentParser`` - not a
+    ``_SubParsersAction`` - so the subcommands live under a subparser group
+    created here:
+
+        hermes_cli/main.py::_attach_plugin_cli_command
+            plugin_parser = subparsers.add_parser(cmd_info["name"], ...)
+            cmd_info["setup_fn"](plugin_parser)
+
+    Upstream documents the same shape in
+    ``website/docs/developer-guide/memory-provider-plugin.md``. Each
+    subcommand sets its own ``func``, which Hermes dispatches as
+    ``args.func(args)``.
+    """
+    subparsers = parser.add_subparsers(dest="ai_memory_command")
+
     p = subparsers.add_parser("status", help="Show ai-memory server connection status")
     p.set_defaults(func=cmd_status)
 
