@@ -27,6 +27,10 @@ uv run mypy .
 uv run pytest --cov
 ```
 
+## Cleanup
+After a development session, execute a cleanup on local generated temporary files. Also do that after pushing to git.
+
+
 ## Project Structure
 
 ```
@@ -39,6 +43,7 @@ plugins/memory/ai-memory/
 └── README.md     # Plugin setup instructions
 
 ## Docs
+Keep documentation updated whenever we have code changed by fixing bugs or adding features.
 - [README.md](README.md) — overview, features, quick start
 - [docs/guide.md](docs/guide.md) — detailed usage, lifecycle, tool guide
 - [docs/reference.md](docs/reference.md) — full API reference (config, client, provider, CLI)
