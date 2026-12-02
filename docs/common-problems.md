@@ -269,7 +269,13 @@ curl "http://127.0.0.1:49374/admin/search?q=test"
 
 **Cause:** A workspace-only `.ai-memory.toml` now derives its project from the checkout's git remote (or `basename(cwd)`) instead of failing closed. New pages go to the derived project, so pages written earlier under `hermes` / `hermes-default` are no longer returned by project-scoped recall. They still exist in ai-memory under the old project.
 
-**Check:** Inspect the already initialized provider's `scope_diagnostics()`: `workspace`, `project`, `workspace_source`, `project_source`, `cwd_source`.
+**Check:** The plugin warns at startup when this happens, naming the derived project and the workspace it was resolved from:
+
+```
+ai-memory scope: project 'acme-movvia' was derived from the git remote ...
+```
+
+If the warning is not visible, inspect the already initialized provider's `scope_diagnostics()`: `workspace`, `project`, `workspace_source`, `project_source`, `cwd_source`.
 
 **Fix:** To keep the old project, pin it explicitly with `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT`, `workspace`/`project` in `$HERMES_HOME/ai-memory.json`, or the initialization kwargs. Explicit values outrank marker and derivation.
 

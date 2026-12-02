@@ -42,6 +42,7 @@
 
 ### Fixed
 
+- The plugin warns at startup when a session resolves a derived project, naming the project now in use and the `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT` pins that keep the previous location. It fires only where memories actually moved: a derived project that is being written to. A pinned project, or an unmarked directory that stays read-only, produces no warning.
 - `Write-Err` in `install.ps1`, `update.ps1` and `uninstall.ps1` now prints its message. An extra pair of braces made it emit a script block, so every error showed the literal text `Write-Host "ERROR: $Msg" -ForegroundColor Red` instead of the error.
 - `install.ps1` and `update.ps1` now locate the extracted archive's top-level folder instead of assuming `ai-memory-hermes-plugin-main`, so `REPO_TARBALL_URL` pointing at a release (e.g. `archive/refs/tags/v0.1.3.zip`) installs and updates on Windows, as it already did with the `.sh` scripts (#12).
 - `update.ps1` is saved as UTF-8 with BOM, like `install.ps1` since #3; Windows PowerShell 5.1 read it as ANSI and failed to parse it.

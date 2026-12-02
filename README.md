@@ -136,6 +136,18 @@ An unusable directory resolves no scope and stays read-only. A project that is o
 - Inspect the resolved scope and its provenance with `scope_diagnostics()` (see [Windows directory scope](docs/directory-scope-windows.md)).
 - To keep the previous scope, pin it explicitly via `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT`, `workspace`/`project` in `$HERMES_HOME/ai-memory.json`, or the initialization kwargs. Explicit values override marker and derivation.
 
+The plugin warns at startup when a session resolves a derived project, naming the project now in use and the pins that keep the old location:
+
+```
+ai-memory scope: project 'acme-movvia' was derived from the git remote
+(workspace 'movvia'). Memories written before 0.2.0 under the legacy default
+project are not found by project-scoped recall. To keep writing where you did,
+pin AI_MEMORY_WORKSPACE=movvia and AI_MEMORY_PROJECT=<your-project>, or set
+workspace/project in $HERMES_HOME/ai-memory.json.
+```
+
+It appears only where the change matters — a derived project that is actually being written to. A pinned project, or an unmarked directory that stays read-only, produces no warning.
+
 **Changing folders during an existing session does not update this provider's scope.** Start a new provider/session initialized with the target directory; switching the session ID alone is insufficient. The plugin resolves the session directory at initialization (see [Session directory](#session-directory)) and never infers it from `os.getcwd()`. See [Scope Resolution](docs/reference.md#scope-resolution).
 
 ### Legacy scope defaults and explicit overrides

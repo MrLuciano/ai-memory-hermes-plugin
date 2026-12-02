@@ -221,6 +221,7 @@ class AiMemoryProvider(MemoryProvider):
                 diagnostics["scope_known"], diagnostics["writes_allowed"],
                 diagnostics["project_search_allowed"],
             )
+            self._warn_if_scope_moved(diagnostics)
 
             self._client = AiMemoryClient(self._config)
             context = self._snapshot()
@@ -370,6 +371,50 @@ class AiMemoryProvider(MemoryProvider):
         self._project_source = project_source
         self._scope_known = self._scope_authorized(
             workspace, project, workspace_source, project_source
+        )
+
+    def _warn_if_scope_moved(self, diagnostics: dict[str, Any]) -> None:
+        """Warn once when the session writes to a derived project.
+
+        Since 0.2.0 a marker that pins only ``workspace`` resolves its project
+        from the git remote instead of failing closed. That is the fix for the
+        silent read-only case, but it also means an existing repository's
+        memories move: pages previously written under the legacy default
+        project are no longer found by project-scoped recall.
+
+        The user cannot see that from recall alone, so say it at startup. The
+        warning names the project now in use and how to pin the old location.
+
+        It is emitted only when it matters:
+
+        - ``project_source`` must be ``derived`` - a pinned or marker-provided
+          project has not moved.
+        - the scope must be authorized to write. An unmarked directory derives
+          a project too, but it stays fail-closed, so nothing was ever written
+          there and nothing moved.
+        - the workspace must itself be explicit or marker-provided, which is
+          the workspace-only marker shape that actually changed behaviour.
+        """
+        if diagnostics.get("project_source") != "derived":
+            return
+        if not diagnostics.get("writes_allowed"):
+            return
+        if diagnostics.get("workspace_source") not in ("explicit", "marker"):
+            return
+        workspace = diagnostics.get("workspace", "")
+        project = diagnostics.get("project", "")
+        if not workspace or not project:
+            return
+        log.warning(
+            "ai-memory scope: project %r was derived from the git remote "
+            "(workspace %r). Memories written before 0.2.0 under the legacy "
+            "default project are not found by project-scoped recall. To keep "
+            "writing where you did, pin AI_MEMORY_WORKSPACE=%s and "
+            "AI_MEMORY_PROJECT=<your-project>, or set workspace/project in "
+            "$HERMES_HOME/ai-memory.json.",
+            project,
+            workspace,
+            workspace,
         )
 
     @staticmethod

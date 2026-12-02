@@ -402,6 +402,63 @@ def test_failed_reinitialize_cannot_write_to_previous_project(
     assert not requests
 
 
+def _git_checkout(root: Path, remote: str) -> Path:
+    """A checkout with a git remote, so the project is derived from it."""
+    (root / ".git").mkdir(parents=True)
+    (root / ".git" / "config").write_text(
+        f'[remote "origin"]\n\turl = {remote}\n'
+    )
+    return root
+
+
+def test_derived_project_warns_that_memories_moved(
+    tmp_path: Path,
+    http_provider: tuple[AiMemoryProvider, list[httpx.Request]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A workspace-only marker resolves a derived project: old pages moved."""
+    provider, _ = http_provider
+    repo = _git_checkout(tmp_path / "repo", "git@github.com:acme/movvia.git")
+    (repo / ".ai-memory.toml").write_text('workspace = "movvia"\n')
+    with caplog.at_level("WARNING", logger="provider"):
+        provider.initialize("session", cwd=str(repo))
+    warnings = [r for r in caplog.records if "derived from the git remote" in r.message]
+    assert len(warnings) == 1
+    message = warnings[0].message
+    assert "acme-movvia" in message
+    assert "movvia" in message
+    assert "AI_MEMORY_PROJECT" in message
+
+
+def test_pinned_project_does_not_warn(
+    tmp_path: Path,
+    http_provider: tuple[AiMemoryProvider, list[httpx.Request]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A marker that pins the project has not moved, so no warning."""
+    provider, _ = http_provider
+    repo = _git_checkout(tmp_path / "repo", "git@github.com:acme/movvia.git")
+    (repo / ".ai-memory.toml").write_text('workspace = "movvia"\nproject = "pinned"\n')
+    with caplog.at_level("WARNING", logger="provider"):
+        provider.initialize("session", cwd=str(repo))
+    assert not [r for r in caplog.records if "derived from the git remote" in r.message]
+
+
+def test_unmarked_directory_does_not_warn(
+    tmp_path: Path,
+    http_provider: tuple[AiMemoryProvider, list[httpx.Request]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An unmarked dir derives a project but stays fail-closed, so nothing moved."""
+    provider, _ = http_provider
+    repo = _git_checkout(tmp_path / "repo", "git@github.com:acme/movvia.git")
+    with caplog.at_level("WARNING", logger="provider"):
+        provider.initialize("session", cwd=str(repo))
+    assert not [r for r in caplog.records if "derived from the git remote" in r.message]
+    # Nothing was written there before either, which is why there is no warning.
+    assert provider.scope_diagnostics()["writes_allowed"] is False
+
+
 # ------------------------------------------------------ runtime cwd resolution
 def _install_runtime_cwd(monkeypatch: pytest.MonkeyPatch, directory: Path) -> None:
     """Fake the guarded ``agent.runtime_cwd`` import without installing Hermes."""
