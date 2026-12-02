@@ -19,7 +19,9 @@ try:
     from . import spool as hook_spool
     from .client import (
         PRE_COMPACT_TIMEOUT,
+        READ_TIMEOUT,
         SESSION_END_TIMEOUT,
+        WRITE_TIMEOUT,
         AiMemoryClient,
         normalise_page_path,
     )
@@ -36,7 +38,9 @@ except ImportError:  # pragma: no cover - exercised by the standalone path
     import spool as hook_spool  # type: ignore[no-redef]
     from client import (  # type: ignore[no-redef]
         PRE_COMPACT_TIMEOUT,
+        READ_TIMEOUT,
         SESSION_END_TIMEOUT,
+        WRITE_TIMEOUT,
         AiMemoryClient,
         normalise_page_path,
     )
@@ -85,6 +89,9 @@ _SHUTDOWN_JOIN_TIMEOUT = 5.0
 # returned while that daemon worker was still in flight and the session close
 # (plus its auto-handoff) was lost at interpreter exit.
 _SESSION_END_JOIN_TIMEOUT = SESSION_END_TIMEOUT
+# A mirror write reads the live page before it posts (to keep a pin), so at
+# shutdown it may need a read plus a write; the generic 5s slice cut it off.
+_MIRROR_JOIN_TIMEOUT = READ_TIMEOUT + WRITE_TIMEOUT
 # Hard cap for a single shutdown() call: the longest worker budget plus a
 # generic slice for any other workers still in flight.
 _MAX_SHUTDOWN_JOIN_TIMEOUT = _SESSION_END_JOIN_TIMEOUT + _SHUTDOWN_JOIN_TIMEOUT
@@ -983,7 +990,9 @@ class AiMemoryProvider(MemoryProvider):
         # Mirror on a tracked background thread, so a slow server cannot
         # stall the tool loop. (The bundled byterover provider used to do the
         # same; it was removed in Hermes v0.23.6.)
-        self._spawn_worker(_do, name="ai-memory-memory-write")
+        self._spawn_worker(
+            _do, name="ai-memory-memory-write", join_budget=_MIRROR_JOIN_TIMEOUT
+        )
 
     def on_session_switch(
         self,

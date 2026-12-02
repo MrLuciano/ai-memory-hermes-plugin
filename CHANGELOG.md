@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed (review of the verified-write path, #27)
+
+- `ai_memory_write` with `tags` sent as a string stored one tag per character. Tags are now coerced: a string is one tag, and non-string items are dropped.
+- The read before a write no longer counts toward the client's failure breaker, and does not reset it either. Against a down server each write used to record two failures, so the client paused on the second write of a turn.
+- A write that times out is resent only when the read-back gives a definite answer. When the read-back also fails, the original timeout is reported instead of spending another 10s on a resend. The worst case for a tool call drops from about 24s to about 14s.
+- Native-memory mirror workers get a shutdown join budget of one read plus one write (12s). The generic 5s slice could cut off a mirror write that was still in flight.
+
 ### Added
 
 - `on_pre_compress` sends ai-memory's `pre-compact` hook event before Hermes compacts the context. Long-running sessions compact several times and rarely reach `session-end`, so their work never reached the wiki; the server now checkpoints `sessions/<id>.md` at every compaction without ending the session or writing a handoff. The payload is the session id only, because ai-memory 3.6.7 reads no transcript from a PreCompact body. The call has its own 2s timeout (`PRE_COMPACT_TIMEOUT`), runs on a tracked background worker, returns `""` (nothing is added to the summary prompt), is skipped without a write scope or in cron/subagent runs, and a failed delivery is spooled like any other hook event. The checkpoint goes to the session being compacted: Hermes rotates the id only afterwards, through `on_session_switch`, which the provider already follows. Ported from the fork by EmanuelNog (`9f05e8a`), with the payload reduced to what the server reads.

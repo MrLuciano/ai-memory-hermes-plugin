@@ -852,3 +852,16 @@ def test_recall_leaves_a_hit_without_a_full_scope_unlabelled(
     provider._config.search_scope = "global"
     provider._client.search.return_value = [_hit(**scope)]
     assert provider.prefetch("index") == "Index (index.md): a hit & more"
+
+
+def test_a_mirror_write_gets_a_read_plus_write_join_budget(provider: AiMemoryProvider) -> None:
+    """Shutdown must wait long enough for the read before the mirror's write."""
+    from client import READ_TIMEOUT, WRITE_TIMEOUT
+
+    gate = threading.Event()
+    provider._client.write_page.side_effect = lambda **kwargs: gate.wait(1)
+    provider.on_memory_write("add", "memory", "# entry")
+    budgets = [worker.join_budget for worker in provider._worker_threads]
+    gate.set()
+    provider.shutdown()
+    assert budgets == [READ_TIMEOUT + WRITE_TIMEOUT]

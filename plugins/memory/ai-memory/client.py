@@ -89,6 +89,20 @@ def _declares_pinned(body: str) -> bool:
     return bool(_PINNED_LINE_RE.search(head[3:end] if end >= 0 else ""))
 
 
+def _coerce_tags(tags: Any) -> list[str]:
+    """Tags as a list of strings, whatever shape the caller sent.
+
+    The tool passes ``tags`` straight from the model, and ``list("deploy")``
+    would store one tag per character. A lone string is one tag; anything
+    that is not a string is dropped.
+    """
+    if isinstance(tags, str):
+        return [tags] if tags.strip() else []
+    if isinstance(tags, (list, tuple)):
+        return [tag for tag in tags if isinstance(tag, str) and tag.strip()]
+    return []
+
+
 def _frontmatter(page: dict[str, Any] | None) -> dict[str, Any]:
     frontmatter = (page or {}).get("frontmatter")
     return frontmatter if isinstance(frontmatter, dict) else {}
@@ -186,7 +200,16 @@ class AiMemoryClient:
         self._blocked_until = 0.0
         self._last_failure = ""
 
-    def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+    def _request(
+        self, method: str, path: str, *, count_failure: bool = True, **kwargs: Any
+    ) -> httpx.Response:
+        """One HTTP request through the failure breaker.
+
+        ``count_failure=False`` is for advisory calls (the read around a
+        write): a paused client still refuses them, but their outcome neither
+        trips nor clears the breaker, so a write does not pay twice against a
+        down server.
+        """
         if self._is_blocked():
             raise RuntimeError(f"ai-memory requests paused: {self._last_failure}")
         url = f"{self._base}{path}"
@@ -202,9 +225,11 @@ class AiMemoryClient:
                     method, url, headers=headers, timeout=timeout, **kwargs
                 )
         except Exception as exc:
-            self._record_failure(exc)
+            if count_failure:
+                self._record_failure(exc)
             raise
-        self._record_success()
+        if count_failure:
+            self._record_success()
         return response
 
     def search(
@@ -262,7 +287,9 @@ class AiMemoryClient:
         404 (admin.rs:2216-2345, 2436).
         """
         params = {"workspace": workspace, "project": project, "path": path}
-        r = self._request("GET", "/admin/read-page", params=params, timeout=READ_TIMEOUT)
+        r = self._request(
+            "GET", "/admin/read-page", params=params, timeout=READ_TIMEOUT, count_failure=False
+        )
         if r.status_code == 404:
             return None
         r.raise_for_status()
@@ -330,7 +357,7 @@ class AiMemoryClient:
         if not workspace.strip() or not project.strip():
             raise ValueError("write_page requires both workspace and project")
         canonical = normalise_page_path(path)
-        tag_list = list(tags or [])
+        tag_list = _coerce_tags(tags)
         tier_name = tier or _DEFAULT_TIER
 
         known, existing = self._read_quietly(canonical, workspace, project)
@@ -382,11 +409,12 @@ class AiMemoryClient:
                 log.warning("ai-memory write timed out after landing: %s", payload["path"])
                 # read-page has no page_id, so success is stated explicitly.
                 return {"ok": True, "path": payload["path"], "recovered_after_timeout": True}
-            log.warning(
-                "ai-memory write timed out %s; resending %s",
-                "without landing" if known else "and could not be verified",
-                payload["path"],
-            )
+            if not known:
+                # The server answered neither the write nor the read: a resend
+                # would most likely time out too, and cost the turn another
+                # WRITE_TIMEOUT. Report the original timeout instead.
+                raise
+            log.warning("ai-memory write timed out without landing; resending %s", payload["path"])
             r = self._request("POST", "/admin/write-page", json=payload, timeout=WRITE_TIMEOUT)
         r.raise_for_status()
         data = r.json()

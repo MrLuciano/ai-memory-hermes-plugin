@@ -683,3 +683,82 @@ def test_a_write_that_times_out_twice_raises() -> None:
 def test_read_page_returns_none_for_a_missing_page() -> None:
     wiki = _FakeWiki()
     assert _wiki_client(wiki).read_page("x.md", "w", "p") is None
+
+
+# --- #27: tags shape, advisory reads, bounded timeout recovery ---
+
+
+@pytest.mark.parametrize(
+    ("tags", "sent"),
+    [
+        ("deploy", ["deploy"]),
+        (["a", 3, "", "b", None], ["a", "b"]),
+        (("x",), ["x"]),
+        ({"a": 1}, None),
+        ("   ", None),
+    ],
+)
+def test_tags_are_coerced_to_a_list_of_strings(tags: object, sent: list[str] | None) -> None:
+    """A model that sends tags="deploy" must not get one tag per character."""
+    wiki = _FakeWiki()
+    _wiki_client(wiki).write_page("x", "b", tags=tags, workspace="w", project="p")
+    assert wiki.writes[0].get("tags") == sent
+
+
+def test_failed_reads_do_not_trip_the_breaker() -> None:
+    """Against a down server each write is one failure, not two (read + write).
+
+    With the read counted, the client paused on the second write of a turn.
+    """
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    client = AiMemoryClient(AiMemoryConfig(server_url="http://x:49374"))
+    client._transport = httpx.MockTransport(handler)
+    for _ in range(2):
+        with pytest.raises(httpx.ConnectError):
+            client.write_page("x", "b", workspace="w", project="p")
+    assert client._consecutive_failures == 2
+    assert client.last_failure() == ""
+
+
+def test_a_read_does_not_clear_a_write_failure() -> None:
+    """A successful advisory read must not reset the count the writes built up."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/admin/read-page":
+            return httpx.Response(404, json={"error": "missing"})
+        raise httpx.ConnectError("write refused")
+
+    client = AiMemoryClient(AiMemoryConfig(server_url="http://x:49374"))
+    client._transport = httpx.MockTransport(handler)
+    for _ in range(3):
+        with pytest.raises(httpx.ConnectError):
+            client.write_page("x", "b", workspace="w", project="p")
+    assert client.last_failure().startswith("ConnectError")
+
+
+def test_a_timeout_with_an_unreadable_page_is_not_resent() -> None:
+    """Neither the write nor the read answered: resending would only cost another 10s."""
+    posts: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/admin/read-page":
+            if posts:
+                raise httpx.ReadTimeout("read timed out")
+            return httpx.Response(404, json={"error": "missing"})
+        posts.append(1)
+        raise httpx.ReadTimeout("write timed out")
+
+    client = AiMemoryClient(AiMemoryConfig(server_url="http://x:49374"))
+    client._transport = httpx.MockTransport(handler)
+    with pytest.raises(httpx.TimeoutException):
+        client.write_page("x", "b", workspace="w", project="p")
+    assert len(posts) == 1
+
+
+def test_a_timeout_with_the_page_known_absent_is_resent_once() -> None:
+    wiki = _FakeWiki()
+    wiki.timeouts = 1
+    result = _wiki_client(wiki).write_page("x", "b", workspace="w", project="p")
+    assert len(wiki.writes) == 2
+    assert result["page_id"] == "p1"
