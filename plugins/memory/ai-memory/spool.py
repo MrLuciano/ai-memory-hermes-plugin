@@ -21,7 +21,8 @@ The drain uses ``POST /hook/batch``, which upstream added for exactly this:
 it processes the events inline and answers with a per-item outcome, so a
 drain can tell a delivered event from one the server discarded.
 
-Format: one JSON file per event, named ``<created_ms>-<seq>.json``, holding
+Format: one JSON file per event, named ``<created_ms>-<pid><seq>.json`` (hex
+after the dash) and readable by its owner only (0600, in a 0700 directory), holding
 the full request URL (with its query) and the raw body — the same ``{url,
 body}`` pair the batch endpoint takes. The bearer token is NOT stored: it is
 resolved from the live config when the spool is drained, so a rotated token is
@@ -34,7 +35,9 @@ import json
 import logging
 import os
 import re
+import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +60,7 @@ MAX_EVENT_AGE_MS = 7 * 24 * 60 * 60 * 1000
 MAX_ATTEMPTS = 5
 
 _SEQ = 0
+_SEQ_LOCK = threading.Lock()
 # The sequence is written in HEX (``%016x``), so the pattern must accept hex
 # digits, not only decimal ones.
 _FILENAME_RE = re.compile(r"^(\d+)-([0-9a-fA-F]+)\.json$")
@@ -67,43 +71,78 @@ def spool_dir(hermes_home: str) -> Path:
     return Path(hermes_home) / ".ai-memory-hook-spool"
 
 
-def enqueue(spool: Path, url: str, body: dict[str, Any]) -> bool:
-    """Record one undeliverable event. Returns True when it was written.
+def _ensure_private_dir(spool: Path) -> None:
+    """Create the spool directory readable by its owner only.
 
-    The write is atomic: a temporary file in the same directory is renamed
-    into place, so a crash mid-write cannot leave a half-written event that
-    would fail to parse on the next drain.
+    A spooled event holds the user's prompt text and working directory, so
+    neither the directory nor its files may be readable by other users on a
+    shared host. An existing directory is tightened too; on a filesystem that
+    ignores POSIX modes (Windows) the ``chmod`` is a harmless no-op.
+    """
+    spool.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        os.chmod(spool, 0o700)
+    except OSError:
+        log.debug("ai-memory: could not restrict the spool directory %s", spool)
+
+
+def _write_private(target: Path, payload: dict[str, Any]) -> None:
+    """Atomically write *payload* to *target* with mode 0600.
+
+    The temporary file has a unique name and is created exclusively, so two
+    writers never share it, and it is renamed into place, so a crash cannot
+    leave a half-written event that would fail to parse on the next drain.
+    """
+    tmp = target.with_name(f"{target.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, target)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _next_name(created_ms: int) -> str:
+    """A spool file name no other writer can produce.
+
+    The sequence is taken under a lock, so two threads cannot draw the same
+    number, and carries the process id, so two processes sharing a profile
+    cannot either. It is written in hex, as ``_FILENAME_RE`` expects.
     """
     global _SEQ
+    with _SEQ_LOCK:
+        _SEQ += 1
+        seq = _SEQ
+    return f"{created_ms}-{os.getpid():08x}{seq:016x}.json"
+
+
+def enqueue(spool: Path, url: str, body: dict[str, Any]) -> bool:
+    """Record one undeliverable event. Returns True when it was written."""
     try:
-        spool.mkdir(parents=True, exist_ok=True)
+        _ensure_private_dir(spool)
     except OSError:
         log.warning("ai-memory: cannot create the hook spool at %s", spool, exc_info=True)
         return False
 
     created_ms = int(time.time() * 1000)
-    _SEQ += 1
-    name = f"{created_ms}-{_SEQ:016x}.json"
-    target = spool / name
+    target = spool / _next_name(created_ms)
     payload = {
         "url": url,
         "body": body,
         "created_ms": created_ms,
         "attempts": 0,
     }
-    tmp = spool / f"{name}.tmp"
     try:
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        tmp.replace(target)
+        _write_private(target, payload)
     except OSError:
         log.warning("ai-memory: cannot spool the hook event", exc_info=True)
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
         return False
     return True
 
@@ -202,17 +241,14 @@ def count_attempt(paths: list[Path]) -> None:
     attempt budget.
     """
     for path in paths:
+        # A file that is gone was acknowledged or expired meanwhile: never
+        # write it back. (``_read_entry`` returns ``None`` for it.)
         entry = _read_entry(path)
         if entry is None:
             continue
         entry["attempts"] = int(entry.get("attempts") or 0) + 1
         try:
-            tmp = path.with_suffix(".json.tmp")
-            with open(tmp, "w", encoding="utf-8") as handle:
-                json.dump(entry, handle)
-                handle.flush()
-                os.fsync(handle.fileno())
-            tmp.replace(path)
+            _write_private(path, entry)
         except OSError:
             log.debug("ai-memory: could not update the spooled event %s", path)
 

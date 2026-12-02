@@ -641,12 +641,26 @@ class AiMemoryClient:
         the next drain tries again. Only an item the server actually
         refused counts against the attempt budget.
         """
-        if self._spool_dir is None or self._draining:
-            return 0
-        items, paths = hook_spool.build_batch(self._spool_dir)
+        # Claim the drain atomically and hold it until the acknowledged files
+        # are removed and the refused ones charged. A second drain that
+        # started in between would build a batch from the same files, send
+        # them twice and charge them twice.
+        with self._lock:
+            spool_dir = self._spool_dir
+            if spool_dir is None or self._draining:
+                return 0
+            self._draining = True
+        try:
+            return self._drain_once(spool_dir)
+        finally:
+            with self._lock:
+                self._draining = False
+
+    def _drain_once(self, spool_dir: Path) -> int:
+        """One batch: build, send, acknowledge. The caller holds the drain."""
+        items, paths = hook_spool.build_batch(spool_dir)
         if not items:
             return 0
-        self._draining = True
         try:
             r = self._request(
                 "POST", "/hook/batch", json=items, timeout=DRAIN_TIMEOUT
@@ -656,8 +670,6 @@ class AiMemoryClient:
             # and the next drain retries them.
             log.warning("ai-memory: could not drain the hook spool", exc_info=True)
             return 0
-        finally:
-            self._draining = False
         # Read the acknowledgements even on a partial failure. A saturated
         # batch answers 429 with a VALID ack body listing the indices it
         # already committed, and upstream documents exactly this: "Inspect
