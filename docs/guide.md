@@ -108,7 +108,7 @@ hermes ai-memory config
 
 ### Project Isolation
 
-The provider writes to the resolved project. Reads remain global by default for compatibility; choose `search_scope=project` to restrict searches and recall to that project.
+The provider writes to the resolved project. Reads are scoped to that project too in a new install (`search_scope=project`); an existing config file without the key keeps `global`, which searches every project on the server.
 
 `initialize()` resolves the session directory, then each scope field:
 
@@ -124,7 +124,7 @@ For legacy-generated `hermes` / `hermes-default` pairs, see the deterministic [c
 
 **Migration (0.2.0).** A workspace-only `.ai-memory.toml` now resolves a project instead of failing closed. New memories for such a repository land in the git-remote-derived project (for example `acme-movvia`); pages previously written under `hermes` / `hermes-default` are no longer found by project-scoped recall, though they remain in ai-memory under the old project. Pin the old scope explicitly via `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT`, `ai-memory.json`, or the initialization kwargs. `scope_diagnostics()` reports the resolved scope and its provenance.
 
-For a single profile with folder-based memory, set `search_scope` to `project` in `ai-memory.json` (or `AI_MEMORY_SEARCH_SCOPE`) and omit fixed workspace/project overrides. The nearest applicable marker above the absolute, existing session directory wins, including markers within monorepo applications.
+For a single profile with folder-based memory, set `search_scope` to `project` in `ai-memory.json` (or `AI_MEMORY_SEARCH_SCOPE`) and omit fixed workspace/project overrides. When the scope cannot be resolved, the search falls back to global so recall never goes dark. The nearest applicable marker above the absolute, existing session directory wins, including markers within monorepo applications.
 
 With no project marker, no derivable project and no configured project, writes and handoff consumption are blocked. Explicit default-project configuration is still supported. Project-mode recall with unknown scope returns no results rather than falling back to global search.
 

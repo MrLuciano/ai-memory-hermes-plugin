@@ -100,7 +100,18 @@ class _OperationContext:
         return (self.session_id, self.search_scope, self.workspace, self.project, query)
 
     def search_params(self) -> dict[str, str]:
-        if self.search_scope == "global":
+        """Scope parameters for a search.
+
+        ``global`` sends none, so the server searches every project. ``project``
+        sends the resolved workspace and project.
+
+        In project mode with an UNKNOWN scope there is nothing to scope to, so
+        this falls back to the global search rather than failing. A project
+        scope that cannot be resolved must not silently disable recall: the
+        operator asked for narrower recall, not for none. The fallback is
+        reported by ``scope_diagnostics()`` so it stays visible.
+        """
+        if self.search_scope == "global" or not self.scope_known:
             return {}
         return {"workspace": self.workspace, "project": self.project}
 
@@ -466,6 +477,12 @@ class AiMemoryProvider(MemoryProvider):
                 "scope_known": context.scope_known,
                 "writes_allowed": self._has_write_scope(context),
                 "project_search_allowed": context.scope_known,
+                # True when a project scope was requested but could not be
+                # resolved, so the search fell back to global. The operator
+                # asked for narrower recall; this says it is not narrower.
+                "search_scope_fallback": (
+                    context.search_scope == "project" and not context.scope_known
+                ),
             }
 
     def _snapshot(self, session_id: str = "") -> _OperationContext:
@@ -605,8 +622,6 @@ class AiMemoryProvider(MemoryProvider):
         if not query:
             return
         context = self._snapshot(session_id)
-        if context.search_scope == "project" and not context.scope_known:
-            return
         key = context.cache_key(query)
         scope_key = key[:4]
 
@@ -882,8 +897,6 @@ class AiMemoryProvider(MemoryProvider):
         if not isinstance(max_results, int) or isinstance(max_results, bool):
             max_results = 5
         context = context or self._snapshot()
-        if context.search_scope == "project" and not context.scope_known:
-            return {"ok": False, "error": "Project scope is unknown", "results": []}
         results = context.client.search(
             query=query, limit=max_results, **context.search_params()
         )

@@ -35,6 +35,10 @@ class AiMemoryConfig:
     auth_token: str = ""
     workspace: str = "hermes"
     project: str = "hermes-default"
+    # The dataclass default stays "global" so an EXISTING install that never
+    # set the key keeps its current behaviour. New installs get "project"
+    # written into ai-memory.json by the installers and the setup wizard, so
+    # they opt into the narrower recall explicitly. See _read_overrides().
     search_scope: str = "global"
 
     def __post_init__(self) -> None:
@@ -77,9 +81,9 @@ def get_config_schema() -> list[dict[str, Any]]:
         },
         {
             "key": "search_scope",
-            "description": "Recall scope: global (legacy default) or project",
-            "default": "global",
-            "choices": ["global", "project"],
+            "description": "Recall scope: project (recommended) or global (legacy)",
+            "default": "project",
+            "choices": ["project", "global"],
             "required": False,
         },
         {

@@ -267,7 +267,7 @@ if [ ! -f "$CONFIG_FILE" ]; then
     cat > "$CONFIG_FILE" <<EOF
 {
   "server_url": "$AI_MEMORY_SERVER_URL",
-  "search_scope": "global"
+  "search_scope": "project"
 }
 EOF
   fi

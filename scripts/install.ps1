@@ -259,7 +259,7 @@ if (-not (Test-Path $ConfigFile)) {
     else {
         $Config = @{
             server_url = $ServerUrl
-            search_scope = "global"
+            search_scope = "project"
         }
         $Config | ConvertTo-Json | Set-Content -Path $ConfigFile -Encoding UTF8
     }

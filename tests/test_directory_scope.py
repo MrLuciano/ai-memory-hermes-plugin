@@ -44,7 +44,9 @@ def test_search_scope_config_roundtrip(tmp_path: Path, mode: str) -> None:
     save_config({"search_scope": mode}, str(tmp_path))
     assert load_config(str(tmp_path)).search_scope == mode
     field = next(item for item in get_config_schema() if item["key"] == "search_scope")
-    assert field["default"] == "global"
+    # New installs get the narrower, project-scoped recall (#10).
+    assert field["default"] == "project"
+    assert set(field["choices"]) == {"global", "project"}
     assert set(field["choices"]) == {"global", "project"}
 
 
@@ -250,21 +252,30 @@ def test_explicit_scope_overrides_nested_toml(
     assert json.loads(requests[-1].content)["project"] == "override-project"
 
 
-def test_project_search_does_not_fall_back_to_global_when_scope_is_unknown(
+def test_project_search_falls_back_to_global_when_scope_is_unknown(
     tmp_path: Path,
     http_provider: tuple[AiMemoryProvider, list[httpx.Request]],
     deferred_workers: list[Any],
 ) -> None:
+    """An unresolvable project scope falls back to global recall.
+
+    The operator asked for narrower recall, not for none. Returning an error
+    (the old behaviour) meant a fresh install with no marker got no recall at
+    all, which is why the default could not safely be "project". The fallback
+    is reported by scope_diagnostics()["search_scope_fallback"].
+    """
     provider, requests = http_provider
     save_config({"search_scope": "project"}, str(tmp_path))
     provider.initialize("unknown", hermes_home=str(tmp_path))
     result = provider._search({"query": "private"})
-    assert result["ok"] is False
-    assert result["results"] == []
-    assert provider.prefetch("private") == ""
+    assert result["ok"] is True
+    assert "workspace" not in dict(requests[-1].url.params)
+    assert "project" not in dict(requests[-1].url.params)
+    assert provider.scope_diagnostics()["search_scope_fallback"] is True
+    # Background recall runs too, and is also unscoped.
     provider.queue_prefetch("private")
-    assert not deferred_workers
-    assert not requests
+    assert deferred_workers
+    deferred_workers.pop()()
 
 
 @pytest.mark.parametrize("mode", ["global", "project"])
@@ -625,3 +636,57 @@ def test_marker_project_outranks_derivation(
     assert diagnostics["project"] == "pinned"
     assert diagnostics["project_source"] == "marker"
     assert diagnostics["scope_known"] is True
+
+
+def test_new_install_defaults_to_project_scope(
+    tmp_path: Path,
+    http_provider: tuple[AiMemoryProvider, list[httpx.Request]],
+    deferred_workers: list[Any],
+) -> None:
+    """A fresh install searches the project, not the whole server.
+
+    The installers write {"search_scope": "project"} so a new install does not
+    pull every project's pages into its context (#10). With a marker, the
+    search is scoped to that project.
+    """
+    provider, requests = http_provider
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".ai-memory.toml").write_text('workspace = "w"\nproject = "p"\n')
+    save_config({"search_scope": "project"}, str(tmp_path))
+    provider.initialize("session", cwd=str(repo), hermes_home=str(tmp_path))
+    provider._search({"query": "private"})
+    params = dict(requests[-1].url.params)
+    assert params["workspace"] == "w"
+    assert params["project"] == "p"
+
+
+def test_unknown_scope_falls_back_to_global_search(
+    tmp_path: Path,
+    http_provider: tuple[AiMemoryProvider, list[httpx.Request]],
+    deferred_workers: list[Any],
+) -> None:
+    """Project mode with no resolvable scope searches globally rather than failing.
+
+    Returning an error would leave a fresh install with no recall at all,
+    which is why the default could not safely be "project" without this.
+    """
+    provider, requests = http_provider
+    save_config({"search_scope": "project"}, str(tmp_path))
+    provider.initialize("session", hermes_home=str(tmp_path))
+    result = provider._search({"query": "private"})
+    assert result["ok"] is True
+    params = dict(requests[-1].url.params)
+    assert "workspace" not in params
+    assert "project" not in params
+    assert provider.scope_diagnostics()["search_scope_fallback"] is True
+
+
+def test_existing_install_without_the_key_keeps_global_scope(tmp_path: Path) -> None:
+    """An existing config file without search_scope keeps the legacy behaviour.
+
+    The dataclass default stays "global" so no current install changes
+    silently; only new installs, which write the key explicitly, get "project".
+    """
+    (tmp_path / "ai-memory.json").write_text(json.dumps({"server_url": "http://x:1"}))
+    assert load_config(str(tmp_path)).search_scope == "global"
