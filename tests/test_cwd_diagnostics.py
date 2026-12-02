@@ -24,7 +24,8 @@ def test_missing_host_cwd_is_visible_without_network(
         "cwd_received": "", "cwd_source": "", "cwd_normalized": "",
         "search_scope": "project",
         "workspace": "hermes", "project": "hermes-default",
-        "workspace_source": "", "project_source": "", "scope_known": False,
+        "workspace_source": "", "project_source": "",
+        "remote_project": "", "marker_project_mismatch": False, "scope_known": False,
         "writes_allowed": False, "project_search_allowed": False,
         # The scope could not be resolved, so the search falls back to global.
         "search_scope_fallback": True,

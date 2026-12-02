@@ -160,6 +160,8 @@ class AiMemoryProvider(MemoryProvider):
             and self._config.project != _default_config.project
             else ""
         )
+        self._remote_project = ""
+        self._marker_mismatch = False
         self._scope_known = self._scope_authorized(
             self._config.workspace,
             self._config.project,
@@ -233,6 +235,8 @@ class AiMemoryProvider(MemoryProvider):
             self._scope_known = False
             self._workspace_source = ""
             self._project_source = ""
+            self._remote_project = ""
+            self._marker_mismatch = False
             self._prefetch_cache.clear()
             self._prefetch_latest.clear()
             self._last_recall_count = 0
@@ -265,6 +269,7 @@ class AiMemoryProvider(MemoryProvider):
                 diagnostics["project_search_allowed"],
             )
             self._warn_if_scope_moved(diagnostics)
+            self._warn_if_marker_mismatch(diagnostics)
 
             self._client = AiMemoryClient(self._config)
             self._configure_spool(self._client)
@@ -457,8 +462,33 @@ class AiMemoryProvider(MemoryProvider):
 
         self._workspace_source = workspace_source
         self._project_source = project_source
+        # Only meaningful while the marker's project is the one in use.
+        marker_in_use = project_source == "marker" and project == resolved.get("project")
+        self._remote_project = str(resolved.get("remote_project", "")) if marker_in_use else ""
+        self._marker_mismatch = bool(resolved.get("marker_mismatch")) and marker_in_use
         self._scope_known = self._scope_authorized(
             workspace, project, workspace_source, project_source
+        )
+
+    def _warn_if_marker_mismatch(self, diagnostics: dict[str, Any]) -> None:
+        """Warn when the repository's marker names an unrelated project.
+
+        ``.ai-memory.toml`` is part of the checkout, so a cloned repository
+        picks the project this session reads and writes. That matches
+        upstream's hook clients and stays the behaviour, but a marker naming
+        a project unrelated to the checkout's own remote is worth a look: a
+        hostile repository could point the session at another project's
+        memory. See ``config.marker_project_mismatch``.
+        """
+        if not diagnostics.get("marker_project_mismatch"):
+            return
+        log.warning(
+            "ai-memory: .ai-memory.toml in %s names project %r, but this checkout's "
+            "remote derives %r. If you did not write that marker, check it before "
+            "trusting this session's recall and writes.",
+            diagnostics.get("cwd_normalized") or "this directory",
+            diagnostics.get("project"),
+            diagnostics.get("remote_project"),
         )
 
     def _warn_if_scope_moved(self, diagnostics: dict[str, Any]) -> None:
@@ -553,6 +583,8 @@ class AiMemoryProvider(MemoryProvider):
                 "project": context.project,
                 "workspace_source": self._workspace_source,
                 "project_source": self._project_source,
+                "remote_project": self._remote_project,
+                "marker_project_mismatch": self._marker_mismatch,
                 "scope_known": context.scope_known,
                 "writes_allowed": self._has_write_scope(context),
                 "project_search_allowed": context.scope_known,

@@ -558,7 +558,7 @@ def _is_falsy(value: str) -> bool:
 
 def resolve_scope(
     cwd: str, *, explicit_workspace: str = "", explicit_project: str = ""
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """Resolve the effective ai-memory scope the way upstream hook clients do.
 
     Precedence: explicit config/kwargs > marker (at the nearest settings
@@ -608,13 +608,35 @@ def resolve_scope(
         project = _derive_project(directory)
         project_source = "derived" if project else ""
 
+    remote_project = _discover_remote_project(directory) if project_source == "marker" else ""
     return {
         "workspace": workspace,
         "project": project,
         "workspace_source": workspace_source,
         "project_source": project_source,
         "source": project_source or workspace_source,
+        "remote_project": remote_project,
+        "marker_mismatch": marker_project_mismatch(project, remote_project),
     }
+
+
+def marker_project_mismatch(marker_project: str, remote_project: str) -> bool:
+    """Whether a marker names a project the checkout's own remote does not.
+
+    A ``.ai-memory.toml`` ships with the repository, so a cloned repository
+    chooses which ai-memory project the session reads and writes - upstream's
+    hook clients trust it the same way. A hostile repository can therefore
+    name someone else's project. The plugin keeps upstream's behaviour but
+    flags the case where the marker's project is unrelated to the project the
+    remote derives (``acme-api`` for ``github.com/acme/api``): equal, or the
+    remote's name ending in ``-<marker project>``, is treated as related.
+    Without a remote there is nothing to compare, so nothing is flagged.
+    """
+    marker = marker_project.strip().lower()
+    remote = remote_project.strip().lower()
+    if not marker or not remote:
+        return False
+    return not (marker == remote or remote.endswith(f"-{marker}"))
 
 
 def _read_marker_text(path: Path) -> str:

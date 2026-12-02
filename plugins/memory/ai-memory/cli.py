@@ -16,10 +16,15 @@ from pathlib import Path
 # sys.path as a bare `cli` import.
 try:
     from .client import AiMemoryClient
-    from .config import _secret_keys, load_config, save_config
+    from .config import _secret_keys, load_config, resolve_scope, save_config
 except ImportError:  # pragma: no cover - exercised by the standalone path
     from client import AiMemoryClient  # type: ignore[no-redef]
-    from config import _secret_keys, load_config, save_config  # type: ignore[no-redef]
+    from config import (  # type: ignore[no-redef]
+        _secret_keys,
+        load_config,
+        resolve_scope,
+        save_config,
+    )
 
 PLUGIN_DIR = Path(__file__).resolve().parent
 REPO_TARBALL_URL = (
@@ -96,6 +101,19 @@ def cmd_status(args: argparse.Namespace) -> None:
         print(f"  Observations: {counts.get('observations', '?')}")
     except Exception as e:
         print(f"ai-memory server: unreachable ({e})")
+    _print_marker_mismatch(os.getcwd())
+
+
+def _print_marker_mismatch(cwd: str) -> None:
+    """Flag a ``.ai-memory.toml`` naming a project unrelated to the remote."""
+    scope = resolve_scope(cwd)
+    if not scope.get("marker_mismatch"):
+        return
+    print("")
+    print(f"  WARNING:     .ai-memory.toml names project {scope.get('project')!r},")
+    print(f"               but this checkout's remote derives {scope.get('remote_project')!r}.")
+    print("               If you did not write that marker, check it before trusting")
+    print("               recall and writes in this directory.")
 
 
 def cmd_config(args: argparse.Namespace) -> None:
