@@ -26,10 +26,10 @@ Full documentation is at the [project root](../../../README.md), with detailed [
 
 ## Search and directory scope
 
-`search_scope` is optional in `$HERMES_HOME/ai-memory.json`:
+`search_scope` is optional in `$HERMES_HOME/ai-memory.json`. New installs get `"project"`; an existing file without the key keeps `"global"`.
 
-- `global` (default): preserves legacy global search and recall across projects.
-- `project`: restricts tools, synchronous recall and background prefetch to the resolved workspace/project. Unknown scope returns no project results, never a global fallback.
+- `global`: searches every project on the server. Preserved for existing installs that never set the key.
+- `project`: restricts tools, synchronous recall and background prefetch to the resolved workspace/project. If the scope cannot be resolved, the search falls back to global so recall never goes dark.
 
 For per-folder routing with one Hermes profile, use `{"search_scope": "project"}` and omit fixed `workspace`/`project` overrides. `AI_MEMORY_SEARCH_SCOPE` also accepts `global` or `project`. Explicit scope kwargs, file config and `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT` take precedence over TOML.
 

@@ -26,6 +26,8 @@ def test_missing_host_cwd_is_visible_without_network(
         "workspace": "hermes", "project": "hermes-default",
         "workspace_source": "", "project_source": "", "scope_known": False,
         "writes_allowed": False, "project_search_allowed": False,
+        # The scope could not be resolved, so the search falls back to global.
+        "search_scope_fallback": True,
     }
     assert "cwd_received=''" in caplog.text
     assert "scope_known=False" in caplog.text
@@ -85,14 +87,23 @@ def test_invalid_cwd_diagnostics_fail_closed(
     assert diagnostics["cwd_received"] == paths[kind]
     assert diagnostics["cwd_normalized"] == ""
     assert diagnostics["scope_known"] is False
-    assert not provider._search({"query": "private"})["ok"]
+    # Recall falls back to global (the scope could not be resolved), but
+    # nothing is WRITTEN: an unknown scope never authorizes a write.
+    assert diagnostics["search_scope_fallback"] is True
+    assert provider._search({"query": "private"})["ok"] is True
     assert not provider._write({"path": "note.md", "body": "private"})["ok"]
     provider.prefetch("private")
     provider.queue_prefetch("private")
     provider.sync_turn("private", "private")
     provider.on_session_end([])
     provider.on_memory_write("add", "memory", "private")
-    assert not client.mock_calls
+    # Only reads may reach the server, and only unscoped ones.
+    for call in client.mock_calls:
+        name, _, kwargs = call
+        if name != "search":
+            continue
+        assert "workspace" not in kwargs
+        assert "project" not in kwargs
 
 
 def test_windows_msys_representation_is_not_assumed_to_be_host_cwd(tmp_path: Path) -> None:

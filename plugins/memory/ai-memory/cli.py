@@ -98,6 +98,12 @@ def cmd_config(args: argparse.Namespace) -> None:
     print(f"  workspace:  {config.workspace}")
     print(f"  project:    {config.project}")
     print(f"  search_scope: {config.search_scope}")
+    if config.search_scope == "global":
+        print("")
+        print("  NOTE: search_scope is 'global', so recall searches EVERY project on")
+        print("  the server — including any other client's or team's material.")
+        print("  Set 'project' to restrict recall to this project:")
+        print("    hermes ai-memory config-set search_scope project")
 
 
 def cmd_config_set(args: argparse.Namespace) -> None:

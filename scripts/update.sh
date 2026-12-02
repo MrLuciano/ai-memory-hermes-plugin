@@ -298,7 +298,7 @@ if [ "$DRY_RUN" != "true" ]; then
     cat > "$CONFIG_FILE" <<EOF
 {
   "server_url": "$AI_MEMORY_SERVER_URL",
-  "search_scope": "global"
+  "search_scope": "project"
 }
 EOF
     info "Config:      $CONFIG_FILE (created)"

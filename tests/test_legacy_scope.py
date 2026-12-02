@@ -91,7 +91,8 @@ def test_setup_schema_does_not_generate_fixed_scope(tmp_path: Path) -> None:
     values = {field["key"]: field["default"] for field in get_config_schema() if "default" in field}
     save_config(values, str(tmp_path))
     assert explicit_scope_keys(str(tmp_path)) == set()
-    assert load_config(str(tmp_path)).search_scope == "global"
+    # The setup schema defaults to the narrower, project-scoped recall (#10).
+    assert load_config(str(tmp_path)).search_scope == "project"
 
 
 @pytest.mark.parametrize("values,expected", [
@@ -149,6 +150,8 @@ def test_installer_templates_do_not_pin_scope(script: str) -> None:
         match = re.search(r'\$(?:Config|defaultConfig) = @{(.*?)\n        }', text, re.DOTALL)
         assert match
         values = dict(re.findall(r'(\w+)\s*=\s*"([^"]*)"', match.group(1)))
-    assert values["search_scope"] == "global"
+    # A new install defaults to the narrower, project-scoped recall (#10).
+    assert values["search_scope"] == "project"
+    # workspace/project stay unpinned so the .ai-memory.toml marker routes them.
     assert "workspace" not in values
     assert "project" not in values

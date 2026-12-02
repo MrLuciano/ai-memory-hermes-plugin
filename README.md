@@ -88,13 +88,23 @@ Written by `hermes memory setup` wizard. Only non-secret values are stored:
 ```json
 {
   "server_url": "http://127.0.0.1:49374",
-  "search_scope": "global"
+  "search_scope": "project"
 }
 ```
 
 `workspace`/`project` overrides set here (except the legacy-generated pair described below), or via `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT`, are explicit: they win over the nearest applicable `.ai-memory.toml` at or above the absolute, existing session directory supplied during initialization.
 
-`search_scope` is optional: `global` preserves legacy searches across all projects; `project` restricts search tools and both recall paths to the resolved project. For folder isolation with a single profile, use `{"search_scope": "project"}` and omit fixed workspace/project overrides so the markers can route each new session. A nested marker in `imperio_2026/apps/socorro_financeiro` takes precedence over the root marker.
+`search_scope` controls how far recall reaches. `project` restricts the search tools and both recall paths to the resolved project; `global` searches every project on the server.
+
+**New installs get `"search_scope": "project"`.** With `global`, recall pulls pages from *every* project on the server into the turn — on a server shared with other projects, including a client's, that is a confidentiality problem rather than noise. An **existing** config file without the key keeps `global`, so no current install changes silently.
+
+For folder isolation with a single profile, keep `{"search_scope": "project"}` and omit fixed workspace/project overrides so the markers can route each new session. A nested marker in `imperio_2026/apps/socorro_financeiro` takes precedence over the root marker.
+
+If the scope cannot be resolved — no marker and no explicit pin — the search falls back to global rather than failing, so recall never goes dark. `scope_diagnostics()["search_scope_fallback"]` reports when that happens. To switch an existing install:
+
+```bash
+hermes ai-memory config-set search_scope project
+```
 
 When the resolved directory is unusable, or neither workspace nor project resolves, project searches return no results and writes (including mirrors, lifecycle hooks and handoff consumption) are blocked. A configured non-default project remains supported. Resolved scope from a previous initialization is never a fallback for the next one.
 

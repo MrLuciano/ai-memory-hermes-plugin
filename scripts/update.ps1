@@ -313,7 +313,7 @@ if (-not $Script:DoDryRun) {
     else {
         $defaultConfig = @{
             server_url = "http://127.0.0.1:49374"
-            search_scope = "global"
+            search_scope = "project"
         }
         $defaultConfig | ConvertTo-Json | Set-Content -Path $ConfigFile -Encoding UTF8
         Write-Info "Config:      $ConfigFile (created)"
