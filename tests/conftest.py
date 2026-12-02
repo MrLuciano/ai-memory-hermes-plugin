@@ -11,9 +11,12 @@ from typing import Any
 import httpx
 import pytest
 
-# Plugin is loaded as a standalone module (not a package) by Hermes,
-# so tests import sibling modules via bare names + sys.path to match
-# the production loading model exactly.
+# The plugin's own modules are imported here as bare top-level names, so the
+# plugin directory goes on sys.path for the test suite. This is the TEST
+# harness's choice, not the plugin's: the plugin itself never touches
+# sys.path (see test_entry.py). Hermes loads the plugin as a package and the
+# plugin's modules use relative imports, so neither path puts the plugin's
+# modules in the top-level namespace where they could shadow a host module.
 sys.path.insert(
     0,
     str(Path(__file__).parent.parent / "plugins/memory/ai-memory"),

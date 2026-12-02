@@ -4,19 +4,12 @@ import json
 import logging
 import os
 import re
-import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
 log = logging.getLogger(__name__)
-
-# Ensure sibling modules are findable when this file is loaded standalone
-# (Hermes pre-loads submodules before executing __init__.py).
-_PLUGIN_DIR = str(Path(__file__).resolve().parent)
-if _PLUGIN_DIR not in sys.path:
-    sys.path.insert(0, _PLUGIN_DIR)
 
 DEFAULT_SERVER_URL = "http://127.0.0.1:49374"
 

@@ -10,14 +10,16 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-# Ensure sibling modules are findable when this file is loaded standalone
-# (Hermes pre-loads submodules before executing __init__.py).
-_PLUGIN_DIR = str(Path(__file__).resolve().parent)
-if _PLUGIN_DIR not in sys.path:
-    sys.path.insert(0, _PLUGIN_DIR)
-
-from client import AiMemoryClient  # noqa: E402
-from config import _secret_keys, load_config, save_config  # noqa: E402
+# See __init__.py: relative import when loaded as a package, absolute sibling
+# names when loaded standalone. This module is named `cli`, which is exactly
+# the name Hermes' own top-level `cli` module uses, so it must never land on
+# sys.path as a bare `cli` import.
+try:
+    from .client import AiMemoryClient
+    from .config import _secret_keys, load_config, save_config
+except ImportError:  # pragma: no cover - exercised by the standalone path
+    from client import AiMemoryClient  # type: ignore[no-redef]
+    from config import _secret_keys, load_config, save_config  # type: ignore[no-redef]
 
 PLUGIN_DIR = Path(__file__).resolve().parent
 REPO_TARBALL_URL = (

@@ -235,13 +235,11 @@ hermes memory setup               # activate it as the memory provider
 
 ### "No module named 'config'" / ImportError
 
-**Cause:** Python cannot find `config.py` relative to `__init__.py`.
-
-The plugin inserts its directory into `sys.path` at import time, but some Hermes loaders have custom import handling.
+**Cause:** A sibling module could not be imported.
 
 **Fix:**
 - Ensure `__init__.py` is in the same directory as `config.py`, `provider.py`, `client.py`, `cli.py`
-- The `sys.path` insertion at `__init__.py:8-10` handles standard Hermes loading
+- Hermes loads the plugin as a package and registers its siblings, so the relative imports in each module resolve. Loaded standalone — a bare checkout, or a direct `python -c "import provider"` — the modules fall back to the absolute sibling names, which requires the plugin directory to be on `sys.path`.
 
 ## Runtime
 

@@ -1,20 +1,18 @@
 from __future__ import annotations
 
 import logging
-import sys
 import time
-from pathlib import Path
 from typing import Any
 
 import httpx
 
-# Ensure sibling modules are findable when this file is loaded standalone
-# (Hermes pre-loads submodules before executing __init__.py).
-_PLUGIN_DIR = str(Path(__file__).resolve().parent)
-if _PLUGIN_DIR not in sys.path:
-    sys.path.insert(0, _PLUGIN_DIR)
-
-from config import AiMemoryConfig, marker_briefing  # noqa: E402
+# See __init__.py: relative import when loaded as a package, absolute sibling
+# names when loaded standalone. Neither path puts the plugin directory on
+# sys.path, so these modules cannot shadow a host module of the same name.
+try:
+    from .config import AiMemoryConfig, marker_briefing
+except ImportError:  # pragma: no cover - exercised by the standalone path
+    from config import AiMemoryConfig, marker_briefing  # type: ignore[no-redef]
 
 log = logging.getLogger("ai-memory")
 
