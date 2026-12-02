@@ -142,7 +142,7 @@ The agent calls `prefetch(query, session_id=...)` with the user's message. The p
 
 1. Consumes the newest queued recall for the same session and scope, even when the query text changed (Hermes queues with the completed turn's text and prefetches with the next turn's text); an exact-query entry is consumed first when present
 2. Otherwise searches the wiki with `GET /admin/search?q=<query>&limit=3`
-3. Returns one block per hit, labelled `title (path): snippet` — recall spans every project, so the block names where each fact came from
+3. Returns one block per hit, labelled `title (path): snippet` — in `global` mode a hit from a known scope reads `title (path) [workspace/project]: snippet`, so the block names which project each fact came from; in `project` mode the scope is shown only for a hit from another scope
 
 Search calls time out after 5s, deliberately under Hermes' ~8s prefetch abandonment bound; a slower result would be discarded. `queue_prefetch(query, session_id=...)` runs the search on a tracked background worker right after a turn. The cache keeps the newest queued recall per session+scope plus an exact-query alias, which is what makes the next turn's `prefetch` a cache read.
 
@@ -225,6 +225,22 @@ hermes ai-memory config-set mirror_native_memory memory
   "arguments": {}
 }
 ```
+
+### When the store cannot answer
+
+The tools return a result instead of raising, so the model sees whether trying again can help:
+
+```json
+{"error": "ai-memory is unavailable; continue without it", "ok": false,
+ "unavailable": true, "retry": false,
+ "reason": "ai-memory server unreachable (ConnectError); requests are paused for a cooldown, so retrying now will not help"}
+```
+
+- `retry` is `true` only for a transient failure: the first transport error before the client pauses, or an HTTP 5xx/429. A cooldown, a missing server URL, a missing write scope, an HTTP 4xx and invalid input (an empty query, a path with `..`) are `retry: false`.
+- `unavailable` is `false` when the request itself was wrong (invalid input, HTTP 4xx); the store is fine.
+- `reason` comes from a fixed set of messages and names only the exception type and HTTP status, never the server URL, the query, a credential or memory content.
+- `error` comes first because Hermes counts a provider result as failed only when it starts with `{"error"`.
+- An empty `ai_memory_search` query is refused locally, without a request. `ai_memory_search` failures also carry `"results": []`.
 
 ## Development
 

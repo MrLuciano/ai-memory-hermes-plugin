@@ -12,7 +12,7 @@ Connects [Hermes Agent](https://github.com/NousResearch/hermes-agent) to [ai-mem
 - **Scope that matches the other agents** — explicit config, then the nearest `.ai-memory.toml`, then a project derived from the checkout's git remote (or directory name)
 - **Safe in non-primary runs** — cron/subagent providers neither write nor consume the single-use handoff
 - **3 tool schemas** — `ai_memory_search`, `ai_memory_write`, `ai_memory_status`
-- **277 passing tests** (3 skipped) — linted with ruff, type-checked with mypy
+- **Tested** — pytest with a coverage gate (`fail_under` in `pyproject.toml`), linted with ruff, type-checked with mypy
 
 ## Quick Start
 
@@ -60,6 +60,7 @@ Hermes Agent → MemoryProvider ABC → AiMemoryProvider → AiMemoryClient → 
 | `recall_status()` | Hit count of the last `prefetch`, for the recall indicator | Sync |
 | `sync_turn(user, assistant)` | `POST /hook?event=user-prompt-submit` | Background worker |
 | `on_session_end(messages)` | `POST /hook?event=session-end` (session id only) | Background worker |
+| `on_pre_compress(messages)` | `POST /hook?event=pre-compact` (session id only); checkpoints `sessions/<id>.md` without ending the session, returns `""` | Background worker |
 | `on_memory_write(action, target, content)` | `POST /admin/write-page` for `add` / `replace` | Background worker (async) |
 | `handle_tool_call(name, args)` | Routes to search/write/status | Sync |
 

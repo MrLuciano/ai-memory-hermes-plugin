@@ -112,7 +112,7 @@ def test_handle_tool_call_write_accepts_current_api_page_id(provider: AiMemoryPr
             {"path": "notes/test.md", "body": "# Hello"},
         )
     )
-    assert result == {"ok": True, "written": "notes/test.md"}
+    assert result == {"ok": True, "path": "notes/test.md", "written": "notes/test.md"}
 
 
 def test_handle_tool_call_status(provider: AiMemoryProvider) -> None:
@@ -372,16 +372,20 @@ def test_initialize_uses_identity_when_no_configured_project(
     assert provider._config.project == "hermes-custom-profile"
 
 
-def test_prefetch_propagates_search_errors(provider: AiMemoryProvider) -> None:
+def test_prefetch_recalls_nothing_when_search_fails(provider: AiMemoryProvider) -> None:
+    """A failed recall injects nothing; it no longer raises into Hermes' turn."""
     provider._client.search = MagicMock(side_effect=RuntimeError("search failed"))
-    with pytest.raises(RuntimeError, match="search failed"):
-        provider.prefetch("test query")
+    assert provider.prefetch("test query") == ""
 
 
-def test_handle_tool_call_propagates_errors(provider: AiMemoryProvider) -> None:
+def test_handle_tool_call_returns_a_failure_instead_of_raising(
+    provider: AiMemoryProvider,
+) -> None:
     provider._client.search = MagicMock(side_effect=RuntimeError("search failed"))
-    with pytest.raises(RuntimeError):
-        provider.handle_tool_call("ai_memory_search", {"query": "test"})
+    result = json.loads(provider.handle_tool_call("ai_memory_search", {"query": "test"}))
+    assert result["ok"] is False
+    assert result["retry"] is False
+    assert "search failed" not in json.dumps(result)
 
 
 # ------------------------------------------------- background worker lifecycle
@@ -632,3 +636,219 @@ def test_mirror_native_memory_is_read_from_the_config_file(tmp_path: Path) -> No
     # An absent key keeps the default.
     (tmp_path / "ai-memory.json").write_text("{}")
     assert load_config(str(tmp_path)).mirror_native_memory == "both"
+
+
+# --- on_pre_compress: checkpoint before Hermes compacts the context ---
+
+
+def test_on_pre_compress_sends_a_pre_compact_checkpoint(provider: AiMemoryProvider) -> None:
+    from client import PRE_COMPACT_TIMEOUT
+
+    provider.session_id = "sess-long"
+    provider._cwd = "/repo"
+    messages = [{"role": "user", "content": "secret plan"}, {"role": "assistant", "content": "ok"}]
+
+    result = provider.on_pre_compress(messages)
+    provider.shutdown()
+
+    # Nothing is added to Hermes' summarisation prompt.
+    assert result == ""
+    provider._client.send_hook.assert_called_once()
+    call = provider._client.send_hook.call_args.kwargs
+    assert call["event"] == "pre-compact"
+    assert call["session_id"] == "sess-long"
+    # ai-memory reads no transcript from a PreCompact body, so none is sent.
+    assert call["payload"] == {"session_id": "sess-long"}
+    assert "secret plan" not in json.dumps(call)
+    assert call["workspace"] == "hermes"
+    assert call["project"] == "hermes-test"
+    assert call["cwd"] == "/repo"
+    assert call["timeout"] == PRE_COMPACT_TIMEOUT
+
+
+def test_on_pre_compress_accepts_hermes_keywords(provider: AiMemoryProvider) -> None:
+    """A v2-aware host may pass require_checkpoint; it must not raise TypeError."""
+    assert provider.on_pre_compress([], require_checkpoint=False) == ""
+    provider.shutdown()
+    provider._client.send_hook.assert_called_once()
+
+
+def test_on_pre_compress_without_a_write_scope_sends_nothing(
+    provider: AiMemoryProvider,
+) -> None:
+    provider._scope_known = False
+    assert provider.on_pre_compress([{"role": "user", "content": "x"}]) == ""
+    provider.shutdown()
+    provider._client.send_hook.assert_not_called()
+
+
+def test_on_pre_compress_after_a_primary_initialize_sends(provider: AiMemoryProvider) -> None:
+    """Control for the non-primary test below: the same setup does write when primary."""
+    provider.initialize("sess-main", hermes_home="", agent_context="primary")
+    provider.on_pre_compress([])
+    provider.shutdown()
+    provider._client.send_hook.assert_called_once()
+
+
+@pytest.mark.parametrize("agent_context", ["cron", "subagent", "flush"])
+def test_on_pre_compress_in_a_non_primary_run_sends_nothing(
+    provider: AiMemoryProvider, agent_context: str
+) -> None:
+    """Hermes calls this hook in forks too (memory_manager.py:288-292); they write nothing."""
+    provider.initialize("sess-fork", hermes_home="", agent_context=agent_context)
+    assert provider.on_pre_compress([{"role": "user", "content": "x"}]) == ""
+    provider.shutdown()
+    provider._client.send_hook.assert_not_called()
+
+
+def test_on_pre_compress_swallows_a_client_error(provider: AiMemoryProvider) -> None:
+    provider._client.send_hook.side_effect = RuntimeError("boom")
+    assert provider.on_pre_compress([]) == ""
+    provider.shutdown()
+    provider._client.send_hook.assert_called_once()
+
+
+def test_on_pre_compress_spools_a_failed_delivery(tmp_path: Path) -> None:
+    """An undeliverable checkpoint is kept on disk like any other hook event."""
+    import httpx
+    import spool
+    from client import AiMemoryClient
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    cfg = AiMemoryConfig(
+        server_url="http://x:49374", workspace="hermes", project="hermes-test"
+    )
+    p = AiMemoryProvider(config=cfg)
+    client = AiMemoryClient(cfg)
+    client._transport = httpx.MockTransport(refuse)
+    p._client = client
+    p._hermes_home = str(tmp_path)
+    p._configure_spool(client)
+    p.session_id = "sess-offline"
+
+    assert p.on_pre_compress([]) == ""
+    p.shutdown()
+
+    files = list(spool.spool_dir(str(tmp_path)).glob("*.json"))
+    assert len(files) == 1
+    entry = json.loads(files[0].read_text())
+    assert "event=pre-compact" in entry["url"]
+    assert "session_id=sess-offline" in entry["url"]
+    assert entry["body"] == {"session_id": "sess-offline"}
+
+
+def test_pre_compress_checkpoints_the_session_being_compacted(
+    provider: AiMemoryProvider,
+) -> None:
+    """Hermes rotates the id only after on_pre_compress; the old id gets the checkpoint."""
+    provider.session_id = "sess-before"
+    provider.on_pre_compress([])
+    provider.on_session_switch("sess-after", parent_session_id="sess-before", reason="compression")
+    provider.shutdown()
+
+    assert provider._client.send_hook.call_args.kwargs["session_id"] == "sess-before"
+    assert provider.session_id == "sess-after"
+
+
+# --- ai_memory_write returns the canonical path ---
+
+
+def test_write_tool_returns_the_canonical_path(provider: AiMemoryProvider) -> None:
+    provider._client.write_page.return_value = {"page_id": "p1"}
+    result = json.loads(
+        provider.handle_tool_call("ai_memory_write", {"path": "/_rules\\x", "body": "b"})
+    )
+    assert result == {"ok": True, "path": "_rules/x.md", "written": "_rules/x.md"}
+    assert provider._client.write_page.call_args.kwargs["path"] == "_rules/x.md"
+
+
+def test_write_tool_rejects_an_invalid_path_locally(provider: AiMemoryProvider) -> None:
+    result = json.loads(
+        provider.handle_tool_call("ai_memory_write", {"path": "../x", "body": "b"})
+    )
+    assert result["ok"] is False
+    assert result["retry"] is False
+    provider._client.write_page.assert_not_called()
+
+
+def test_mirror_path_is_unchanged_by_normalisation(provider: AiMemoryProvider) -> None:
+    provider.on_memory_write("add", "memory", "# entry")
+    provider.shutdown()
+    assert provider._client.write_page.call_args.kwargs["path"] == "hermes-memory/memory.md"
+
+
+def test_write_tool_reports_an_update_without_the_previous_body(
+    provider: AiMemoryProvider,
+) -> None:
+    provider._client.write_page.return_value = {
+        "page_id": "p1", "existed": True, "previous_chars": 42, "body": "old text",
+    }
+    result = json.loads(provider.handle_tool_call("ai_memory_write", {"path": "x", "body": "b"}))
+    assert result == {"ok": True, "path": "x.md", "written": "x.md", "existed": True,
+                      "previous_chars": 42}
+
+
+def test_write_tool_reports_an_unchanged_page(provider: AiMemoryProvider) -> None:
+    provider._client.write_page.return_value = {"ok": True, "unchanged": True, "existed": True}
+    result = json.loads(provider.handle_tool_call("ai_memory_write", {"path": "x", "body": "b"}))
+    assert result["ok"] is True
+    assert result["unchanged"] is True
+
+
+# --- Scope labels on recall hits ---
+
+
+def _hit(**scope: str) -> dict[str, Any]:
+    return {"title": "Index", "path": "index.md", "snippet": "a <mark>hit</mark> &amp; more",
+            **scope}
+
+
+def test_recall_labels_the_scope_of_a_global_hit(provider: AiMemoryProvider) -> None:
+    provider._config.search_scope = "global"
+    provider._client.search.return_value = [
+        _hit(workspace="acme", project="api"), _hit(workspace="acme", project="web"),
+    ]
+    out = provider.prefetch("index")
+    assert "Index (index.md) [acme/api]: a hit & more" in out
+    assert "Index (index.md) [acme/web]: a hit & more" in out
+
+
+def test_recall_labels_global_hits_from_the_current_project_too(
+    provider: AiMemoryProvider,
+) -> None:
+    """In global mode the label is what separates our index.md from another's."""
+    provider._config.search_scope = "global"
+    provider._client.search.return_value = [_hit(workspace="hermes", project="hermes-test")]
+    assert "[hermes/hermes-test]" in provider.prefetch("index")
+
+
+def test_recall_does_not_label_a_project_hit_from_the_current_scope(
+    provider: AiMemoryProvider,
+) -> None:
+    provider._config.search_scope = "project"
+    provider._client.search.return_value = [
+        _hit(), _hit(workspace="hermes", project="hermes-test"),
+    ]
+    out = provider.prefetch("index")
+    assert "[" not in out
+    assert "Index (index.md): a hit & more" in out
+
+
+def test_recall_labels_a_project_mode_hit_from_another_scope(
+    provider: AiMemoryProvider,
+) -> None:
+    """An unresolved project scope falls back to global; those hits say where they are from."""
+    provider._config.search_scope = "project"
+    provider._client.search.return_value = [_hit(workspace="other", project="repo")]
+    assert "Index (index.md) [other/repo]:" in provider.prefetch("index")
+
+
+@pytest.mark.parametrize("scope", [{}, {"workspace": "acme"}, {"project": "api"}])
+def test_recall_leaves_a_hit_without_a_full_scope_unlabelled(
+    provider: AiMemoryProvider, scope: dict[str, str]
+) -> None:
+    provider._config.search_scope = "global"
+    provider._client.search.return_value = [_hit(**scope)]
+    assert provider.prefetch("index") == "Index (index.md): a hit & more"

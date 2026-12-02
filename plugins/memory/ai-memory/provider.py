@@ -9,13 +9,20 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
+import httpx
+
 # Import siblings relatively when Hermes loads this plugin as a package, and
 # fall back to the absolute sibling names when it is loaded standalone. Either
 # way the plugin's modules stay out of the top-level namespace, so they cannot
 # shadow a host module of the same name. See __init__.py for the rationale.
 try:
     from . import spool as hook_spool
-    from .client import SESSION_END_TIMEOUT, AiMemoryClient
+    from .client import (
+        PRE_COMPACT_TIMEOUT,
+        SESSION_END_TIMEOUT,
+        AiMemoryClient,
+        normalise_page_path,
+    )
     from .config import (
         AiMemoryConfig,
         explicit_scope_keys,
@@ -27,7 +34,12 @@ try:
     )
 except ImportError:  # pragma: no cover - exercised by the standalone path
     import spool as hook_spool  # type: ignore[no-redef]
-    from client import SESSION_END_TIMEOUT, AiMemoryClient  # type: ignore[no-redef]
+    from client import (  # type: ignore[no-redef]
+        PRE_COMPACT_TIMEOUT,
+        SESSION_END_TIMEOUT,
+        AiMemoryClient,
+        normalise_page_path,
+    )
     from config import (  # type: ignore[no-redef]
         AiMemoryConfig,
         explicit_scope_keys,
@@ -573,7 +585,12 @@ class AiMemoryProvider(MemoryProvider):
         return [
             {
                 "name": "ai_memory_search",
-                "description": "Search the ai-memory wiki for relevant context",
+                "description": (
+                    "Search the ai-memory wiki for relevant context. The query must be "
+                    "non-empty. When the store cannot answer, the result has ok=false "
+                    "with unavailable/retry flags: retry only when retry is true, "
+                    "otherwise carry on without ai-memory."
+                ),
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -585,7 +602,11 @@ class AiMemoryProvider(MemoryProvider):
             },
             {
                 "name": "ai_memory_write",
-                "description": "Write a new page to the ai-memory wiki",
+                "description": (
+                    "Write or update one page in the ai-memory wiki. The page at `path` "
+                    "is updated in place when it exists. On failure the result has "
+                    "ok=false with unavailable/retry flags: retry only when retry is true."
+                ),
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -598,7 +619,10 @@ class AiMemoryProvider(MemoryProvider):
             },
             {
                 "name": "ai_memory_status",
-                "description": "Check ai-memory server health",
+                "description": (
+                    "Check ai-memory server health. An unreachable server is reported "
+                    "as ok=false with unavailable=true, not as an error."
+                ),
                 "parameters": {"type": "object", "properties": {}},
             },
         ]
@@ -647,7 +671,7 @@ class AiMemoryProvider(MemoryProvider):
             if context.generation != self._generation:
                 return ""
             self._last_recall_count = len(hits)
-        return self._format_recall(hits)
+        return self._format_recall(hits, context)
 
     @staticmethod
     def _plain_snippet(snippet: str) -> str:
@@ -667,18 +691,47 @@ class AiMemoryProvider(MemoryProvider):
         return html.unescape(text)
 
     @staticmethod
-    def _format_recall(hits: list[dict[str, Any]]) -> str:
-        """One block per hit, labelled with its page path when the server sends one.
+    def _hit_scope(hit: dict[str, Any]) -> tuple[str, str] | None:
+        """The ``(workspace, project)`` the server attributed a hit to, if any.
 
-        Global is the legacy default; project mode restricts the search.
-        Both modes label recalled facts with their source page.
+        A global ``GET /admin/search`` hit carries both (``GlobalSearchHit``,
+        crates/ai-memory-mcp/src/admin.rs:1963-1990); a project-scoped hit is
+        a plain ``PageHit`` without them. A page path alone cannot tell two
+        projects apart - every project can hold its own ``index.md``.
         """
+        workspace = str(hit.get("workspace") or "").strip()
+        project = str(hit.get("project") or "").strip()
+        return (workspace, project) if workspace and project else None
+
+    @staticmethod
+    def _format_recall(
+        hits: list[dict[str, Any]], context: _OperationContext | None = None
+    ) -> str:
+        """One block per hit, labelled with its page path and, where it helps, its scope.
+
+        In ``global`` mode a hit the server attributed to a scope is labelled
+        ``[workspace/project]``, so the model can tell whose memory it is. In
+        ``project`` mode every hit is from the current project by
+        construction, so the label would be noise; it is shown only for a hit
+        from another scope, which happens when an unresolved project scope
+        fell back to a global search. Without a context (a direct call), every
+        attributed hit is labelled.
+
+        ai-memory 3.6.7 reports no ``also_in`` list on search hits, so none is
+        rendered.
+        """
+        current: tuple[str, str] | None = None
+        if context is not None and context.search_scope != "global":
+            current = (context.workspace, context.project)
         lines: list[str] = []
         for hit in hits:
             snippet = AiMemoryProvider._plain_snippet(str(hit.get("snippet", "")))
             title = str(hit.get("title", ""))
             path = str(hit.get("path", ""))
             label = f"{title} ({path})" if title and path else (path or title)
+            scope = AiMemoryProvider._hit_scope(hit)
+            if label and scope is not None and scope != current:
+                label = f"{label} [{scope[0]}/{scope[1]}]"
             lines.append(f"{label}: {snippet}" if label else snippet)
         return "\n\n".join(lines)
 
@@ -787,6 +840,64 @@ class AiMemoryProvider(MemoryProvider):
         self._spawn_worker(
             _do, name="ai-memory-session-end", join_budget=_SESSION_END_JOIN_TIMEOUT
         )
+
+    def on_pre_compress(self, messages: list[dict[str, Any]], **kwargs: Any) -> str:
+        """Checkpoint the session into the wiki before Hermes compacts its context.
+
+        Long-running sessions compact several times and rarely reach
+        ``on_session_end``, so without this their work never reached
+        ``sessions/<id>.md``. ai-memory's ``pre-compact`` event rebuilds that
+        page from the observations it already holds and queues the LLM
+        checkpoint, without ending the session or writing a handoff
+        (crates/ai-memory-hooks/src/router.rs:6055-6118).
+
+        The payload is the session id only. The server reads no transcript
+        from a PreCompact body: ``best_body_excerpt`` has no arm for it
+        (crates/ai-memory-hooks/src/payload.rs:1720-1775), and the one field it
+        does inspect is a subagent marker (``body_is_subagent``,
+        payload.rs:331), which a primary Hermes session must not send. Posting
+        ``messages`` would only make the request large enough to miss its
+        timeout and be spooled.
+
+        Hermes calls this BEFORE compression, while the old session id is still
+        bound (agent/conversation_compression.py:2833), and rotates the id
+        afterwards through ``on_session_switch(reason="compression")``
+        (conversation_compression.py:3328-3332), which this provider already
+        follows. The checkpoint therefore goes to the session whose context is
+        being discarded, which is the one that needs it.
+
+        Hermes also calls this hook in subagent forks
+        (agent/memory_manager.py:288-292). This provider stays a best-effort
+        v1 provider (``pre_compress_checkpoint_api_version`` is inherited as 1):
+        the send is fire-and-forget, so returning would not prove a durable
+        checkpoint, and non-primary runs keep writing nothing, as everywhere
+        else in this class.
+
+        Returns ``""``: nothing is added to the summarisation prompt.
+        """
+        context = self._snapshot()
+        if not self._has_write_scope(context):
+            return ""
+        sid, ws, proj, cwd = (
+            context.session_id, context.workspace, context.project, context.cwd
+        )
+
+        def _do() -> None:
+            try:
+                context.client.send_hook(
+                    event="pre-compact",
+                    session_id=sid,
+                    payload={"session_id": sid},
+                    workspace=ws,
+                    project=proj,
+                    cwd=cwd,
+                    timeout=PRE_COMPACT_TIMEOUT,
+                )
+            except Exception:
+                log.warning("ai-memory on_pre_compress failed", exc_info=True)
+
+        self._spawn_worker(_do, name="ai-memory-pre-compact")
+        return ""
 
     # Hermes announces add|replace|remove (and patch, which it rewrites to
     # replace before the provider sees it); write and
@@ -1005,33 +1116,168 @@ class AiMemoryProvider(MemoryProvider):
             except Exception:
                 log.debug("ai-memory worker join failed", exc_info=True)
 
+    # The first key of a failed tool result. Hermes counts a provider result
+    # as failed only when it starts with ``{"error"`` (or carries
+    # ``"success": false``; hermes_cli/observability/shared_metrics_loop.py:
+    # 158-162), so ``error`` leads and the metrics stay honest.
+    _UNAVAILABLE = "ai-memory is unavailable; continue without it"
+
+    @staticmethod
+    def _tool_failure(
+        reason: str, *, retry: bool, unavailable: bool = True, error: str = ""
+    ) -> dict[str, Any]:
+        """A tool result for a call that could not be served.
+
+        Hermes turns a raised exception into ``{"error": "Memory tool 'x'
+        failed: <str(exc)>"}`` (agent/memory_manager.py:651-656). For an httpx
+        error that string is the request URL - server address and the search
+        query - and it tells the model nothing about whether to try again. A
+        result instead says whether the store is unavailable and whether a
+        retry in the same turn can help, and its ``reason`` is built here from
+        a closed set of messages: never an exception's text, a credential or
+        memory content.
+        """
+        return {
+            "error": error or (AiMemoryProvider._UNAVAILABLE if unavailable else reason),
+            "ok": False,
+            "unavailable": unavailable,
+            "retry": retry,
+            "reason": reason,
+        }
+
+    def _precheck(self, client: Any) -> dict[str, Any] | None:
+        """A failure known before any request: no server URL, or a paused client."""
+        if not self._config.server_url:
+            return self._tool_failure(self.unavailable_reason(), retry=False)
+        failure = getattr(client, "last_failure", None)
+        paused = failure() if callable(failure) else ""
+        if isinstance(paused, str) and paused:
+            return self._tool_failure(self._paused_reason(paused), retry=False)
+        return None
+
+    @staticmethod
+    def _paused_reason(failure: str) -> str:
+        """The cooldown reason, reduced to the failure's exception type.
+
+        ``last_failure()`` is ``"<Type>: <message>"``, and a transport message
+        can carry the request URL. Only the type is kept.
+        """
+        kind = failure.split(":", 1)[0].strip() or "transport failure"
+        return (
+            f"ai-memory server unreachable ({kind}); requests are paused "
+            "for a cooldown, so retrying now will not help"
+        )
+
+    def _failure_from(self, exc: Exception, client: Any) -> dict[str, Any]:
+        """Classify a failed call into an honest ``retry`` answer."""
+        if isinstance(exc, httpx.HTTPStatusError):
+            status = exc.response.status_code
+            if status == 429 or status >= 500:
+                return self._tool_failure(
+                    f"ai-memory answered HTTP {status}; it may succeed if tried again",
+                    retry=True,
+                )
+            return self._tool_failure(
+                f"ai-memory rejected the request (HTTP {status}); do not retry it unchanged",
+                retry=False,
+                unavailable=False,
+            )
+        # A transport failure that just tripped the client's cooldown (or a
+        # call refused because it was already paused) will fail again at once.
+        failure = getattr(client, "last_failure", None)
+        paused = failure() if callable(failure) else ""
+        if isinstance(paused, str) and paused:
+            return self._tool_failure(self._paused_reason(paused), retry=False)
+        if isinstance(exc, httpx.TransportError):
+            return self._tool_failure(
+                f"ai-memory server did not answer ({type(exc).__name__}); "
+                "one retry may succeed",
+                retry=True,
+            )
+        return self._tool_failure(
+            f"ai-memory call failed ({type(exc).__name__})", retry=False
+        )
+
     def _search(
         self, args: dict[str, Any], *, context: _OperationContext | None = None
     ) -> dict[str, Any]:
-        query = args.get("query", "")
+        query = args.get("query")
+        if not isinstance(query, str) or not query.strip():
+            # Nothing the server could answer: refused before any request.
+            return {
+                **self._tool_failure(
+                    "ai_memory_search needs a non-empty query", retry=False,
+                    unavailable=False,
+                ),
+                "results": [],
+            }
         max_results = args.get("max_results", 5)
         if not isinstance(max_results, int) or isinstance(max_results, bool):
             max_results = 5
         context = context or self._snapshot()
-        results = context.client.search(
-            query=query, limit=max_results, **context.search_params()
-        )
+        refused = self._precheck(context.client)
+        if refused is not None:
+            return {**refused, "results": []}
+        try:
+            results = context.client.search(
+                query=query, limit=max_results, **context.search_params()
+            )
+        except Exception as exc:
+            log.warning("ai-memory search failed (%s)", type(exc).__name__)
+            return {**self._failure_from(exc, context.client), "results": []}
         return {"ok": True, "results": results}
 
     def _write(self, args: dict[str, Any]) -> dict[str, Any]:
         context = self._snapshot()
         if not self._has_write_scope(context):
-            return {"ok": False, "error": "Write disabled: project scope is unknown or non-primary"}
-        result = context.client.write_page(
-            path=args.get("path", ""),
-            body=args.get("body", ""),
-            tags=args.get("tags"),
-            workspace=context.workspace,
-            project=context.project,
-        )
+            return self._tool_failure(
+                "Write disabled: project scope is unknown or this is a non-primary run",
+                retry=False,
+                error="Write disabled: project scope is unknown or non-primary",
+            )
+        try:
+            # Normalised here, not only in the client, so the tool result can
+            # name the page that was actually written: ``x`` lands as ``x.md``.
+            path = normalise_page_path(str(args.get("path") or ""))
+        except ValueError as exc:
+            # ValueError text here is our own message about the given path.
+            return self._tool_failure(
+                f"Invalid page path: {exc}", retry=False, unavailable=False
+            )
+        refused = self._precheck(context.client)
+        if refused is not None:
+            return refused
+        try:
+            result = context.client.write_page(
+                path=path,
+                body=args.get("body", ""),
+                tags=args.get("tags"),
+                workspace=context.workspace,
+                project=context.project,
+            )
+        except Exception as exc:
+            log.warning("ai-memory write failed (%s)", type(exc).__name__)
+            return self._failure_from(exc, context.client)
         if not (result.get("ok", False) or result.get("page_id")):
             return result
-        return {"ok": True, "written": args.get("path")}
+        # ``written`` is kept for callers of the original result shape.
+        response: dict[str, Any] = {"ok": True, "path": path, "written": path}
+        # What the client learned around the write: whether this updated an
+        # existing page (and how long it was), whether nothing needed writing,
+        # and whether a timeout was resolved by reading the page back. Sizes
+        # and flags only - never the previous body.
+        for key in ("existed", "previous_chars", "unchanged", "recovered_after_timeout"):
+            if key in result:
+                response[key] = result[key]
+        return response
 
     def _status(self) -> dict[str, Any]:
-        return self._client.status()
+        client = self._client
+        refused = self._precheck(client)
+        if refused is not None:
+            return refused
+        try:
+            return client.status()
+        except Exception as exc:
+            log.warning("ai-memory status failed (%s)", type(exc).__name__)
+            return self._failure_from(exc, client)

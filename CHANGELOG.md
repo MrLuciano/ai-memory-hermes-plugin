@@ -2,6 +2,34 @@
 
 ## [Unreleased]
 
+### Added
+
+- `on_pre_compress` sends ai-memory's `pre-compact` hook event before Hermes compacts the context. Long-running sessions compact several times and rarely reach `session-end`, so their work never reached the wiki; the server now checkpoints `sessions/<id>.md` at every compaction without ending the session or writing a handoff. The payload is the session id only, because ai-memory 3.6.7 reads no transcript from a PreCompact body. The call has its own 2s timeout (`PRE_COMPACT_TIMEOUT`), runs on a tracked background worker, returns `""` (nothing is added to the summary prompt), is skipped without a write scope or in cron/subagent runs, and a failed delivery is spooled like any other hook event. The checkpoint goes to the session being compacted: Hermes rotates the id only afterwards, through `on_session_switch`, which the provider already follows. Ported from the fork by EmanuelNog (`9f05e8a`), with the payload reduced to what the server reads.
+
+### Fixed
+
+- `ai_memory_search`, `ai_memory_write` and `ai_memory_status` report a store that cannot answer as a result instead of raising. Hermes wrapped the exception as `{"error": "Memory tool 'x' failed: <exception text>"}`, which for an httpx error is the request URL, search query included, and said nothing about whether to try again. The result is now `{"error", "ok": false, "unavailable", "retry", "reason"}`:
+  - `retry` is `true` only for the first transport failure before the client pauses, or an HTTP 5xx/429. It is `false` for a cooldown, no server URL, no write scope, an HTTP 4xx and invalid input.
+  - `reason` names only the exception type or HTTP status, never the server URL, the query, a credential or memory content.
+  - `error` leads, so Hermes' metrics still count the call as failed.
+  - An empty search query is refused locally without a request.
+  - A failed recall in `prefetch` injects nothing instead of raising.
+  Ported from the fork by EmanuelNog (`82f86e1`), with `retry` set per failure instead of always `false`.
+- Recall hits name their scope. In `global` mode a page path alone could not tell two projects apart (each can hold its own `index.md`), so a hit the server attributes to a scope is now labelled `title (path) [workspace/project]`. In `project` mode the label would be noise and is shown only for a hit from another scope, which happens when an unresolved project scope falls back to a global search. Snippets are still decoded from HTML first. ai-memory 3.6.7 reports no `also_in` list on search hits, so the fork's `(also in …)` suffix is not ported. Ported from the fork by EmanuelNog (`b7f48cd`).
+- A rewrite no longer unpins a page. ai-memory's `pinned` defaults to false and a write that does not resend it removes the pin, so `write_page` now reads the live page first (`GET /admin/read-page`, 2s `READ_TIMEOUT`) and sends `pinned` when the page is pinned or the body's own frontmatter declares `pinned: true`. A failed read never blocks the write.
+- A write that times out is resolved by reading the page back: a write that landed is reported as written (`recovered_after_timeout`), and a lost one is resent once with the full payload.
+- A write that would change nothing (same body, tags, tier and pin as the live page) is not sent. A tags-only or tier-only change is still written.
+- `ai_memory_write` reports whether it updated an existing page (`existed`, `previous_chars`) or changed nothing (`unchanged`). It reports sizes and flags only, never the previous body. Ported from the fork by EmanuelNog (`82f86e1`); the fork's near-duplicate search was left out.
+- Page paths are canonical. ai-memory's uniqueness index is `(workspace, project, path) WHERE is_latest`, and the server keeps whatever path it is given, so `_rules/x` and `_rules/x.md` became two live pages for one fact and a write with the other spelling superseded nothing. `write_page` and the `ai_memory_write` tool now convert `\` to `/`, strip leading `./`, `/` and repeated `//`, drop `.` segments and ensure the `.md` suffix; `..`, an empty path and a Windows drive prefix are refused locally with `retry: false` instead of a remote 400. The tool result returns the canonical `path` (`written` is kept for compatibility). The mirror path `hermes-memory/{target}.md` is already canonical and does not move. Ported from the fork by EmanuelNog (`82f86e1`).
+
+### Tests
+
+- Covered the CLI and hook-spool error paths that the suite never reached: `config-set` reporting a skipped key, `link` against an existing directory or an OS refusal, `update` with a failed download, an archive without the plugin, a local or symlinked install, a misplaced install, a restored (secret-stripped or unparseable) backup config and a failed verification; and a spool that cannot create its directory, fails mid-write, holds malformed or foreign entries, hits the item or byte cap, or cannot rewrite an attempt count. Coverage is back above the `fail_under = 89` gate, which `uv run pytest --cov=plugins` was failing.
+
+### Documentation
+
+- The README no longer hard-codes a test count. It claimed 277 passing tests when there were 342, and any fixed number goes stale with the next test.
+
 ## [0.2.4] — 2026-12-02
 
 ### Fixed
