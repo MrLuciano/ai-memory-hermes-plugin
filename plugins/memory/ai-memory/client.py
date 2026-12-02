@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import threading
 import time
 from pathlib import Path
@@ -57,6 +58,42 @@ PRE_COMPACT_TIMEOUT = 2.0
 # on every turn. ``last_failure()`` explains the pause.
 FAILURE_THRESHOLD = 3
 COOLDOWN_SECONDS = 60.0
+
+
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:/")
+
+
+def normalise_page_path(path: str) -> str:
+    """The canonical wiki path for ``path``: one live page per fact.
+
+    ai-memory keys a page by its literal path, and its uniqueness index is
+    ``(workspace_id, project_id, path) WHERE is_latest = 1``
+    (crates/ai-memory-store/migrations/V01__init.sql:46). ``_rules/x`` and
+    ``_rules/x.md`` are therefore two live pages for one fact, and a write
+    using the other spelling supersedes nothing. The server cannot fix this on
+    its side: it keeps whatever path it is given.
+
+    The same server *rejects* a leading ``/``, a backslash, an empty segment
+    (``//``) and any ``.``/``..`` segment (``PagePath::new``,
+    crates/ai-memory-core/src/ids.rs:119-170), so those spellings used to come
+    back as a remote 400. They are rewritten here instead, except ``..``,
+    which would point outside the wiki and is refused, like an empty path or a
+    Windows drive prefix.
+
+    Raises ``ValueError`` for a path that cannot be made canonical.
+    """
+    text = str(path or "").strip().replace("\\", "/")
+    if _WINDOWS_DRIVE_RE.match(text):
+        raise ValueError(f"page path must be relative to the wiki: {path!r}")
+    segments = [segment for segment in text.split("/") if segment and segment != "."]
+    if ".." in segments:
+        raise ValueError(f"page path must stay inside the wiki: {path!r}")
+    text = "/".join(segments)
+    if not text:
+        raise ValueError("page path is empty")
+    if not text.lower().endswith(".md"):
+        text += ".md"
+    return text
 
 
 class AiMemoryClient:
@@ -197,8 +234,9 @@ class AiMemoryClient:
         project = project or ""
         if not workspace.strip() or not project.strip():
             raise ValueError("write_page requires both workspace and project")
+        canonical = normalise_page_path(path)
         payload: dict[str, Any] = {
-            "path": path,
+            "path": canonical,
             "body": body,
             "workspace": workspace,
             "project": project,
@@ -211,7 +249,13 @@ class AiMemoryClient:
             payload["pinned"] = pinned
         r = self._request("POST", "/admin/write-page", json=payload, timeout=WRITE_TIMEOUT)
         r.raise_for_status()
-        return r.json()
+        data = r.json()
+        result: dict[str, Any] = dict(data) if isinstance(data, dict) else {}
+        # The server echoes the path it stored (WritePageResponse,
+        # crates/ai-memory-mcp/src/admin.rs:8878-8890); without an echo, the
+        # path sent is the one stored.
+        result.setdefault("path", canonical)
+        return result
 
     def status(self) -> dict[str, Any]:
         r = self._request("GET", "/admin/status", timeout=SEARCH_TIMEOUT)

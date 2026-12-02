@@ -112,7 +112,7 @@ def test_handle_tool_call_write_accepts_current_api_page_id(provider: AiMemoryPr
             {"path": "notes/test.md", "body": "# Hello"},
         )
     )
-    assert result == {"ok": True, "written": "notes/test.md"}
+    assert result == {"ok": True, "path": "notes/test.md", "written": "notes/test.md"}
 
 
 def test_handle_tool_call_status(provider: AiMemoryProvider) -> None:
@@ -746,3 +746,30 @@ def test_pre_compress_checkpoints_the_session_being_compacted(
 
     assert provider._client.send_hook.call_args.kwargs["session_id"] == "sess-before"
     assert provider.session_id == "sess-after"
+
+
+# --- ai_memory_write returns the canonical path ---
+
+
+def test_write_tool_returns_the_canonical_path(provider: AiMemoryProvider) -> None:
+    provider._client.write_page.return_value = {"page_id": "p1"}
+    result = json.loads(
+        provider.handle_tool_call("ai_memory_write", {"path": "/_rules\\x", "body": "b"})
+    )
+    assert result == {"ok": True, "path": "_rules/x.md", "written": "_rules/x.md"}
+    assert provider._client.write_page.call_args.kwargs["path"] == "_rules/x.md"
+
+
+def test_write_tool_rejects_an_invalid_path_locally(provider: AiMemoryProvider) -> None:
+    result = json.loads(
+        provider.handle_tool_call("ai_memory_write", {"path": "../x", "body": "b"})
+    )
+    assert result["ok"] is False
+    assert result["retry"] is False
+    provider._client.write_page.assert_not_called()
+
+
+def test_mirror_path_is_unchanged_by_normalisation(provider: AiMemoryProvider) -> None:
+    provider.on_memory_write("add", "memory", "# entry")
+    provider.shutdown()
+    assert provider._client.write_page.call_args.kwargs["path"] == "hermes-memory/memory.md"

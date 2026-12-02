@@ -424,3 +424,72 @@ def test_client_send_hook_is_dropped_while_paused(client: AiMemoryClient) -> Non
     client._transport = httpx.MockTransport(handler)
     client.send_hook("user-prompt-submit", "test-session")
     assert calls == []
+
+
+# --- Canonical page paths: one live page per fact ---
+
+
+@pytest.mark.parametrize(
+    ("raw", "canonical"),
+    [
+        ("_rules/x", "_rules/x.md"),
+        ("_rules/x.md", "_rules/x.md"),
+        ("_rules/x.MD", "_rules/x.MD"),
+        ("_rules\\x", "_rules/x.md"),
+        ("./_rules/x", "_rules/x.md"),
+        ("././_rules/x", "_rules/x.md"),
+        ("_rules//x", "_rules/x.md"),
+        ("/_rules/x", "_rules/x.md"),
+        ("//_rules/./x", "_rules/x.md"),
+        ("  gotchas/y  ", "gotchas/y.md"),
+        # The mirror path is already canonical and must not move.
+        ("hermes-memory/memory.md", "hermes-memory/memory.md"),
+        ("hermes-memory/user.md", "hermes-memory/user.md"),
+    ],
+)
+def test_normalise_page_path(raw: str, canonical: str) -> None:
+    from client import normalise_page_path
+
+    assert normalise_page_path(raw) == canonical
+
+
+@pytest.mark.parametrize(
+    "raw", ["", "   ", "/", "./", "../x", "a/../b", "a\\..\\b", "C:/x", "c:\\x"]
+)
+def test_normalise_page_path_rejects(raw: str) -> None:
+    from client import normalise_page_path
+
+    with pytest.raises(ValueError):
+        normalise_page_path(raw)
+
+
+def test_write_page_posts_the_canonical_path() -> None:
+    seen: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"page_id": "p1", "path": "_rules/x.md"})
+
+    client = AiMemoryClient(AiMemoryConfig(server_url="http://x:49374"))
+    client._transport = httpx.MockTransport(handler)
+    result = client.write_page("./_rules\\x", "body", workspace="w", project="p")
+    assert seen[0]["path"] == "_rules/x.md"
+    assert result["path"] == "_rules/x.md"
+
+
+def test_write_page_reports_the_canonical_path_without_a_server_echo() -> None:
+    client = AiMemoryClient(AiMemoryConfig(server_url="http://x:49374"))
+    client._transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"page_id": "p1"})
+    )
+    assert client.write_page("x", "body", workspace="w", project="p")["path"] == "x.md"
+
+
+def test_write_page_rejects_an_escaping_path_without_a_request() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("no request may be sent")
+
+    client = AiMemoryClient(AiMemoryConfig(server_url="http://x:49374"))
+    client._transport = httpx.MockTransport(handler)
+    with pytest.raises(ValueError):
+        client.write_page("../outside", "body", workspace="w", project="p")

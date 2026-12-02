@@ -15,7 +15,12 @@ from typing import Any
 # shadow a host module of the same name. See __init__.py for the rationale.
 try:
     from . import spool as hook_spool
-    from .client import PRE_COMPACT_TIMEOUT, SESSION_END_TIMEOUT, AiMemoryClient
+    from .client import (
+        PRE_COMPACT_TIMEOUT,
+        SESSION_END_TIMEOUT,
+        AiMemoryClient,
+        normalise_page_path,
+    )
     from .config import (
         AiMemoryConfig,
         explicit_scope_keys,
@@ -31,6 +36,7 @@ except ImportError:  # pragma: no cover - exercised by the standalone path
         PRE_COMPACT_TIMEOUT,
         SESSION_END_TIMEOUT,
         AiMemoryClient,
+        normalise_page_path,
     )
     from config import (  # type: ignore[no-redef]
         AiMemoryConfig,
@@ -1084,8 +1090,14 @@ class AiMemoryProvider(MemoryProvider):
         context = self._snapshot()
         if not self._has_write_scope(context):
             return {"ok": False, "error": "Write disabled: project scope is unknown or non-primary"}
+        try:
+            # Normalised here, not only in the client, so the tool result can
+            # name the page that was actually written: ``x`` lands as ``x.md``.
+            path = normalise_page_path(str(args.get("path") or ""))
+        except ValueError as exc:
+            return {"ok": False, "retry": False, "error": f"Invalid page path: {exc}"}
         result = context.client.write_page(
-            path=args.get("path", ""),
+            path=path,
             body=args.get("body", ""),
             tags=args.get("tags"),
             workspace=context.workspace,
@@ -1093,7 +1105,8 @@ class AiMemoryProvider(MemoryProvider):
         )
         if not (result.get("ok", False) or result.get("page_id")):
             return result
-        return {"ok": True, "written": args.get("path")}
+        # ``written`` is kept for callers of the original result shape.
+        return {"ok": True, "path": path, "written": path}
 
     def _status(self) -> dict[str, Any]:
         return self._client.status()
