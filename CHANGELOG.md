@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.2.1] — 2026-12-02
+
+### Fixed
+
+- The plugin warns at startup when a session resolves a derived project, naming the project now in use and the `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT` pins that keep the previous location. It fires only where it matters: a derived project that is actually being written to. A pinned project, or an unmarked directory that stays read-only, produces no warning. This makes the 0.2.0 scope migration visible in the session that it affects, instead of surfacing later as missing recall.
+
 ## [0.2.0] — 2026-12-02
 
 ### Changed (breaking)
