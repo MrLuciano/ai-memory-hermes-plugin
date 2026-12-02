@@ -791,3 +791,60 @@ def test_write_tool_reports_an_unchanged_page(provider: AiMemoryProvider) -> Non
     result = json.loads(provider.handle_tool_call("ai_memory_write", {"path": "x", "body": "b"}))
     assert result["ok"] is True
     assert result["unchanged"] is True
+
+
+# --- Scope labels on recall hits ---
+
+
+def _hit(**scope: str) -> dict[str, Any]:
+    return {"title": "Index", "path": "index.md", "snippet": "a <mark>hit</mark> &amp; more",
+            **scope}
+
+
+def test_recall_labels_the_scope_of_a_global_hit(provider: AiMemoryProvider) -> None:
+    provider._config.search_scope = "global"
+    provider._client.search.return_value = [
+        _hit(workspace="acme", project="api"), _hit(workspace="acme", project="web"),
+    ]
+    out = provider.prefetch("index")
+    assert "Index (index.md) [acme/api]: a hit & more" in out
+    assert "Index (index.md) [acme/web]: a hit & more" in out
+
+
+def test_recall_labels_global_hits_from_the_current_project_too(
+    provider: AiMemoryProvider,
+) -> None:
+    """In global mode the label is what separates our index.md from another's."""
+    provider._config.search_scope = "global"
+    provider._client.search.return_value = [_hit(workspace="hermes", project="hermes-test")]
+    assert "[hermes/hermes-test]" in provider.prefetch("index")
+
+
+def test_recall_does_not_label_a_project_hit_from_the_current_scope(
+    provider: AiMemoryProvider,
+) -> None:
+    provider._config.search_scope = "project"
+    provider._client.search.return_value = [
+        _hit(), _hit(workspace="hermes", project="hermes-test"),
+    ]
+    out = provider.prefetch("index")
+    assert "[" not in out
+    assert "Index (index.md): a hit & more" in out
+
+
+def test_recall_labels_a_project_mode_hit_from_another_scope(
+    provider: AiMemoryProvider,
+) -> None:
+    """An unresolved project scope falls back to global; those hits say where they are from."""
+    provider._config.search_scope = "project"
+    provider._client.search.return_value = [_hit(workspace="other", project="repo")]
+    assert "Index (index.md) [other/repo]:" in provider.prefetch("index")
+
+
+@pytest.mark.parametrize("scope", [{}, {"workspace": "acme"}, {"project": "api"}])
+def test_recall_leaves_a_hit_without_a_full_scope_unlabelled(
+    provider: AiMemoryProvider, scope: dict[str, str]
+) -> None:
+    provider._config.search_scope = "global"
+    provider._client.search.return_value = [_hit(**scope)]
+    assert provider.prefetch("index") == "Index (index.md): a hit & more"

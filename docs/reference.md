@@ -182,7 +182,7 @@ Implements `MemoryProvider` ABC in `provider.py`.
 - `get_tool_schemas() → list[dict]` — OpenAI function schemas (the `parameters` key)
 - `handle_tool_call(name, args) → str` (returns JSON string)
 - `system_prompt_block() → str`
-- `prefetch(query, *, session_id="") → str` — consumes the newest queued recall for the session+scope (exact-query entry first), else searches; each hit is labelled `title (path): snippet`
+- `prefetch(query, *, session_id="") → str` — consumes the newest queued recall for the session+scope (exact-query entry first), else searches; each hit is labelled `title (path): snippet`, with ` [workspace/project]` after the path for a global hit (in `project` mode only when the hit is from another scope)
 - `queue_prefetch(query, *, session_id="")` — background worker; captures client/scope and caches the newest result per `(session_id, search_scope, workspace, project)` plus an exact-query alias; initialization/session switches discard stale results
 - `recall_status() → RecallStatus | None` — hit count of the last `prefetch`, `None` when it injected nothing
 - `sync_turn(user, assistant, *, session_id="", **kwargs)` — background worker

@@ -657,7 +657,7 @@ class AiMemoryProvider(MemoryProvider):
             if context.generation != self._generation:
                 return ""
             self._last_recall_count = len(hits)
-        return self._format_recall(hits)
+        return self._format_recall(hits, context)
 
     @staticmethod
     def _plain_snippet(snippet: str) -> str:
@@ -677,18 +677,47 @@ class AiMemoryProvider(MemoryProvider):
         return html.unescape(text)
 
     @staticmethod
-    def _format_recall(hits: list[dict[str, Any]]) -> str:
-        """One block per hit, labelled with its page path when the server sends one.
+    def _hit_scope(hit: dict[str, Any]) -> tuple[str, str] | None:
+        """The ``(workspace, project)`` the server attributed a hit to, if any.
 
-        Global is the legacy default; project mode restricts the search.
-        Both modes label recalled facts with their source page.
+        A global ``GET /admin/search`` hit carries both (``GlobalSearchHit``,
+        crates/ai-memory-mcp/src/admin.rs:1963-1990); a project-scoped hit is
+        a plain ``PageHit`` without them. A page path alone cannot tell two
+        projects apart - every project can hold its own ``index.md``.
         """
+        workspace = str(hit.get("workspace") or "").strip()
+        project = str(hit.get("project") or "").strip()
+        return (workspace, project) if workspace and project else None
+
+    @staticmethod
+    def _format_recall(
+        hits: list[dict[str, Any]], context: _OperationContext | None = None
+    ) -> str:
+        """One block per hit, labelled with its page path and, where it helps, its scope.
+
+        In ``global`` mode a hit the server attributed to a scope is labelled
+        ``[workspace/project]``, so the model can tell whose memory it is. In
+        ``project`` mode every hit is from the current project by
+        construction, so the label would be noise; it is shown only for a hit
+        from another scope, which happens when an unresolved project scope
+        fell back to a global search. Without a context (a direct call), every
+        attributed hit is labelled.
+
+        ai-memory 3.6.7 reports no ``also_in`` list on search hits, so none is
+        rendered.
+        """
+        current: tuple[str, str] | None = None
+        if context is not None and context.search_scope != "global":
+            current = (context.workspace, context.project)
         lines: list[str] = []
         for hit in hits:
             snippet = AiMemoryProvider._plain_snippet(str(hit.get("snippet", "")))
             title = str(hit.get("title", ""))
             path = str(hit.get("path", ""))
             label = f"{title} ({path})" if title and path else (path or title)
+            scope = AiMemoryProvider._hit_scope(hit)
+            if label and scope is not None and scope != current:
+                label = f"{label} [{scope[0]}/{scope[1]}]"
             lines.append(f"{label}: {snippet}" if label else snippet)
         return "\n\n".join(lines)
 

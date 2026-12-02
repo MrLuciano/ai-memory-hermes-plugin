@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- Recall hits name their scope. In `global` mode a page path alone could not tell two projects apart (each can hold its own `index.md`), so a hit the server attributes to a scope is now labelled `title (path) [workspace/project]`. In `project` mode the label would be noise and is shown only for a hit from another scope, which happens when an unresolved project scope falls back to a global search. Snippets are still decoded from HTML first. ai-memory 3.6.7 reports no `also_in` list on search hits, so the fork's `(also in …)` suffix is not ported. Ported from the fork by EmanuelNog (`b7f48cd`).
 - A rewrite no longer unpins a page. ai-memory's `pinned` defaults to false and a write that does not resend it removes the pin, so `write_page` now reads the live page first (`GET /admin/read-page`, 2s `READ_TIMEOUT`) and sends `pinned` when the page is pinned or the body's own frontmatter declares `pinned: true`. A failed read never blocks the write.
 - A write that times out is resolved by reading the page back: a write that landed is reported as written (`recovered_after_timeout`), and a lost one is resent once with the full payload.
 - A write that would change nothing (same body, tags, tier and pin as the live page) is not sent. A tags-only or tier-only change is still written.

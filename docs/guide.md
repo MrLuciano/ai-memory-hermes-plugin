@@ -142,7 +142,7 @@ The agent calls `prefetch(query, session_id=...)` with the user's message. The p
 
 1. Consumes the newest queued recall for the same session and scope, even when the query text changed (Hermes queues with the completed turn's text and prefetches with the next turn's text); an exact-query entry is consumed first when present
 2. Otherwise searches the wiki with `GET /admin/search?q=<query>&limit=3`
-3. Returns one block per hit, labelled `title (path): snippet` — recall spans every project, so the block names where each fact came from
+3. Returns one block per hit, labelled `title (path): snippet` — in `global` mode a hit from a known scope reads `title (path) [workspace/project]: snippet`, so the block names which project each fact came from; in `project` mode the scope is shown only for a hit from another scope
 
 Search calls time out after 5s, deliberately under Hermes' ~8s prefetch abandonment bound; a slower result would be discarded. `queue_prefetch(query, session_id=...)` runs the search on a tracked background worker right after a turn. The cache keeps the newest queued recall per session+scope plus an exact-query alias, which is what makes the next turn's `prefetch` a cache read.
 
