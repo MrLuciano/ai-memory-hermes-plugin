@@ -227,9 +227,10 @@ def test_two_events_get_different_ingest_keys(tmp_path: Path) -> None:
 def test_marker_routing_reads_the_delivery_flags(tmp_path: Path) -> None:
     """The delivery flags are section-scoped, as upstream reads them.
 
-    The handoff flag is looked for OUTSIDE [handoff] (so a [recovery] block
-    cannot disable handoffs) and the recovery flag INSIDE [recovery] (so only
-    a [recovery] block can disable recovery).
+    The handoff flag is looked for everywhere OUTSIDE [recovery]
+    (hook_capture.rs:850-854), so a [recovery] block cannot disable
+    handoffs; the recovery flag is read INSIDE [recovery], so only a
+    [recovery] block can disable recovery.
     """
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -238,8 +239,42 @@ def test_marker_routing_reads_the_delivery_flags(tmp_path: Path) -> None:
     )
     routing = marker_routing(str(repo))
     assert routing["recovery"] == "0"
-    # The same key outside [recovery] is what the handoff flag reads.
+    # A [recovery] block alone says nothing about handoffs.
+    assert "handoff" not in routing
+
+
+def test_marker_routing_reads_the_handoff_section(tmp_path: Path) -> None:
+    """``[handoff] deliver_on_session_start = false`` turns handoffs off."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".ai-memory.toml").write_text(
+        "[handoff]\ndeliver_on_session_start = false\n"
+        "[recovery]\ndeliver_on_session_start = true\n"
+    )
+    routing = marker_routing(str(repo))
     assert routing["handoff"] == "0"
+    assert routing["recovery"] == "1"
+
+
+def test_marker_routing_from_a_subdirectory(tmp_path: Path) -> None:
+    """Routing comes from the marker the walk found, not from ``cwd``.
+
+    A capture-only marker in the subdirectory is transparent to the walk, so
+    the repository root's settings still apply there.
+    """
+    repo = tmp_path / "repo"
+    sub = repo / "src" / "pkg"
+    sub.mkdir(parents=True)
+    (repo / ".git").mkdir()
+    (repo / ".ai-memory.toml").write_text(
+        'project = "demo"\nproject_strategy = "fixed"\n'
+        "[handoff]\ndeliver_on_session_start = false\n"
+    )
+    (sub / ".ai-memory.toml").write_text("[capture]\n")
+    at_root = marker_routing(str(repo))
+    assert at_root["project_strategy"] == "fixed"
+    assert at_root["handoff"] == "0"
+    assert marker_routing(str(sub)) == at_root
 
 
 def test_marker_routing_does_not_forward_a_falsy_briefing(tmp_path: Path) -> None:

@@ -419,13 +419,13 @@ def marker_routing(cwd: str) -> dict[str, str]:
     directory = validated_directory(cwd)
     if directory is None:
         return {}
-    boundary, _ = _marker_pinned_scope(directory)
-    if not boundary:
+    # The settings marker the walk FOUND - which may sit in a parent of
+    # *cwd* - not ``cwd/.ai-memory.toml``: from a subdirectory the latter is
+    # absent (every flag lost) or a capture-only marker the walk skipped.
+    found = _find_settings_marker(directory)
+    if found is None:
         return {}
-    try:
-        text = (directory / _MARKER_FILENAME).read_text(encoding="utf-8-sig")
-    except OSError:
-        return {}
+    text = found[1]
 
     params: dict[str, str] = {}
 
@@ -433,11 +433,11 @@ def marker_routing(cwd: str) -> dict[str, str]:
         return _parse_marker_flag(text, key)
 
     # Delivery flags: truthy -> "1", falsy -> "0".
-    # The handoff flag is read OUTSIDE its section, so a [recovery] block
-    # cannot disable handoffs; the recovery flag is read INSIDE [recovery]
-    # (marker.rs:1511-1517). Both sections name the key
-    # "deliver_on_session_start".
-    handoff_raw = _parse_section_flag(text, "handoff", "deliver_on_session_start", exclude=True)
+    # The handoff flag is read everywhere OUTSIDE [recovery], so a
+    # [recovery] block cannot disable handoffs; the recovery flag is read
+    # INSIDE [recovery] (hook_capture.rs:850-859, marker.rs:1511-1517). Both
+    # sections name the key "deliver_on_session_start".
+    handoff_raw = _parse_section_flag(text, "recovery", "deliver_on_session_start", exclude=True)
     if handoff_raw:
         params["handoff"] = "0" if _is_falsy(handoff_raw) else "1"
     recovery_raw = _parse_section_flag(text, "recovery", "deliver_on_session_start", exclude=False)

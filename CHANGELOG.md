@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed (security and quality review, #30)
+
+- A marker's routing settings were read from `.ai-memory.toml` in the working directory, not from the settings marker the walk found. From a subdirectory of a marked repository, every routing flag (`project_strategy`, the delivery flags, `profile_*`, retrieval limits) was lost. They now come from the marker that resolved the scope.
+- `[handoff] deliver_on_session_start = false` was ignored, and the same key under `[recovery]` turned handoffs off: the plugin read the handoff flag outside `[handoff]`. Upstream reads it outside `[recovery]` (`hook_capture.rs:850`), and so does the plugin now.
+
 ## [0.3.0] — 2026-12-02
 
 ### Fixed (review of the verified-write path, #27)
