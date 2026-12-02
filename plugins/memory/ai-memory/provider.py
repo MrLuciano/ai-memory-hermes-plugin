@@ -7,6 +7,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -166,6 +167,7 @@ class AiMemoryProvider(MemoryProvider):
         )
         self._client = client or AiMemoryClient(self._config)
         self._lock = threading.RLock()
+        self._mirror_locks: dict[str, threading.Lock] = {}
         self._generation = 0
         self.session_id: str = ""
         self._hermes_home: str = ""
@@ -907,10 +909,11 @@ class AiMemoryProvider(MemoryProvider):
         return ""
 
     # Hermes announces add|replace|remove (and patch, which it rewrites to
-    # replace before the provider sees it); write and
-    # append are kept as synonyms for older callers of this hook.
-    _MIRRORED_ACTIONS = ("add", "replace", "write", "append")
-    _REPLACED_HEADING = "## Substituído"
+    # replace before the provider sees it; memory_manager.py:823-883); write
+    # and append are kept as synonyms for older callers of this hook.
+    _MIRRORED_ACTIONS = ("add", "replace", "remove", "write", "append")
+    # Hermes' native store file per target (tools/memory_tool_store.py:304).
+    _NATIVE_FILES = {"memory": "MEMORY.md", "user": "USER.md"}
 
     def _mirrors_target(self, target: str) -> bool:
         """Whether this native store is mirrored, per ``mirror_native_memory``.
@@ -931,19 +934,47 @@ class AiMemoryProvider(MemoryProvider):
         # An unknown target: do not mirror it.
         return False
 
+    def _native_memory_file(self, store: str) -> Path | None:
+        """Where Hermes keeps the native store's file, or ``None``.
+
+        Inside Hermes, ``tools.memory_tool.get_memory_dir()`` is the
+        authority: it is profile-scoped and resolved per call
+        (tools/memory_tool.py:38-40). Outside it - or if that import fails -
+        the same ``<HERMES_HOME>/memories`` layout is assumed, from the
+        ``hermes_home`` Hermes passed to ``initialize()``, then the
+        ``HERMES_HOME`` environment variable.
+        """
+        filename = self._NATIVE_FILES.get(store)
+        if filename is None:
+            return None
+        try:
+            from tools import memory_tool
+
+            directory = Path(memory_tool.get_memory_dir())
+        except Exception:
+            home = self._hermes_home or os.environ.get("HERMES_HOME", "")
+            if not home:
+                return None
+            directory = Path(home) / "memories"
+        return directory / filename
+
     def on_memory_write(
         self, action: str, target: str, content: str, metadata: dict[str, Any] | None = None
     ) -> None:
-        """Mirror a built-in native memory write into the wiki.
+        """Mirror a built-in native memory store into the wiki.
 
         ``target`` is Hermes' store name: ``"memory"`` for the project's
         MEMORY.md, ``"user"`` for the cross-project USER.md profile.
 
-        ``remove`` is the native store deleting an entry it owns: the mirror
-        keeps the page history instead of writing a tombstone, so it is
-        skipped. A ``replace`` carries the superseded entry in
-        ``metadata["previous_content"]``, which is kept in the mirrored page so
-        the replacement does not silently drop it.
+        Hermes calls this once per changed *entry*, after the store has
+        written its file. The page mirrors the whole store: the worker reads
+        the live file and writes all of it to ``hermes-memory/<store>.md``,
+        so adds, replaces and removes all land, and the page holds every
+        entry rather than only the latest. ``content`` and ``metadata`` are
+        not used for the body. If the file cannot be read, nothing is
+        written - a single entry must never overwrite the whole page again.
+        Mirror writes of one store are serialised, so an older snapshot
+        cannot land after a newer one.
 
         ``mirror_native_memory`` selects which stores are mirrored:
 
@@ -957,6 +988,7 @@ class AiMemoryProvider(MemoryProvider):
         mirroring it into whichever project is active puts personal notes
         into a project wiki that may be shared with a team or a client.
         """
+        del content, metadata  # The live file is the source of the body.
         context = self._snapshot()
         if not self._has_write_scope(context):
             return
@@ -965,25 +997,32 @@ class AiMemoryProvider(MemoryProvider):
         if not self._mirrors_target(target):
             return
 
-        meta = metadata or {}
-        previous = str(meta.get("previous_content") or meta.get("old_text") or "")
-        body = content
-        if action == "replace" and previous:
-            body = f"{content}\n\n{self._REPLACED_HEADING}\n\n{previous}"
-
-        path = f"hermes-memory/{target}.md"
+        store = target.strip().lower()
+        path = f"hermes-memory/{store}.md"
+        native_file = self._native_memory_file(store)
+        with self._lock:
+            mirror_lock = self._mirror_locks.setdefault(store, threading.Lock())
 
         def _do() -> None:
-            try:
-                context.client.write_page(
-                    path=path,
-                    body=body,
-                    tags=["hermes", "mirror"],
-                    workspace=context.workspace,
-                    project=context.project,
-                )
-            except Exception:
-                log.warning("on_memory_write hook failed", exc_info=True)
+            with mirror_lock:
+                if native_file is None:
+                    log.debug("on_memory_write: native %s store not found; skipped", store)
+                    return
+                try:
+                    body = native_file.read_text(encoding="utf-8")
+                except OSError:
+                    log.debug("on_memory_write: cannot read %s; skipped", native_file)
+                    return
+                try:
+                    context.client.write_page(
+                        path=path,
+                        body=body,
+                        tags=["hermes", "mirror"],
+                        workspace=context.workspace,
+                        project=context.project,
+                    )
+                except Exception:
+                    log.warning("on_memory_write hook failed", exc_info=True)
 
         # Hermes calls this INLINE in the tool loop (agent/memory_manager.py:
         # 744-761); a 10s write timeout there would stall the user's turn.

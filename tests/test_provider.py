@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 import time
@@ -302,21 +303,74 @@ def test_on_memory_write_mirrors_add(provider: AiMemoryProvider) -> None:
     assert kwargs["tags"] == ["hermes", "mirror"]
 
 
-def test_on_memory_write_replace_keeps_previous_content(provider: AiMemoryProvider) -> None:
+def _native_store(store: str) -> Path:
+    """The native store file the mirror reads (seeded by conftest)."""
+    name = {"memory": "MEMORY.md", "user": "USER.md"}[store]
+    return Path(os.environ["HERMES_HOME"]) / "memories" / name
+
+
+def test_on_memory_write_mirrors_the_whole_store(provider: AiMemoryProvider) -> None:
+    """Three adds leave one page holding all three entries, not the last one."""
     provider._client.write_page = MagicMock()
+    entries: list[str] = []
+    for entry in ("# one", "# two", "# three"):
+        entries.append(entry)
+        _native_store("memory").write_text("\n§\n".join(entries), encoding="utf-8")
+        provider.on_memory_write("add", "memory", entry)
+    provider.shutdown()
+    body = provider._client.write_page.call_args.kwargs["body"]
+    assert all(entry in body for entry in ("# one", "# two", "# three"))
+
+
+def test_on_memory_write_replace_mirrors_the_store(provider: AiMemoryProvider) -> None:
+    provider._client.write_page = MagicMock()
+    _native_store("user").write_text("# novo", encoding="utf-8")
     provider.on_memory_write("replace", "user", "# novo", metadata={"previous_content": "# antigo"})
     provider.shutdown()
-    assert provider._client.write_page.call_args.kwargs["path"] == "hermes-memory/user.md"
-    body = provider._client.write_page.call_args.kwargs["body"]
-    assert "# novo" in body
-    assert "# antigo" in body
+    kwargs = provider._client.write_page.call_args.kwargs
+    assert kwargs["path"] == "hermes-memory/user.md"
+    assert kwargs["body"] == "# novo"
 
 
-def test_on_memory_write_skips_remove(provider: AiMemoryProvider) -> None:
-    """The mirror keeps page history; a delete gets no tombstone."""
+def test_on_memory_write_mirrors_remove(provider: AiMemoryProvider) -> None:
+    """A removed entry disappears from the page too."""
     provider._client.write_page = MagicMock()
-    provider.on_memory_write("remove", "memory", "# entry", metadata={"old_text": "# entry"})
+    _native_store("memory").write_text("# kept", encoding="utf-8")
+    provider.on_memory_write("remove", "memory", "", metadata={"old_text": "# gone"})
+    provider.shutdown()
+    assert provider._client.write_page.call_args.kwargs["body"] == "# kept"
+
+
+def test_on_memory_write_skips_an_unreadable_store(provider: AiMemoryProvider) -> None:
+    """Without the store file, no single entry overwrites the page."""
+    provider._client.write_page = MagicMock()
+    _native_store("memory").unlink()
+    provider.on_memory_write("add", "memory", "# entry")
+    provider.shutdown()
     provider._client.write_page.assert_not_called()
+
+
+def test_on_memory_write_normalises_the_target_case(provider: AiMemoryProvider) -> None:
+    provider._client.write_page = MagicMock()
+    provider.on_memory_write("add", "User", "# entry")
+    provider.shutdown()
+    assert provider._client.write_page.call_args.kwargs["path"] == "hermes-memory/user.md"
+
+
+def test_native_store_prefers_hermes_memory_dir(
+    provider: AiMemoryProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Inside Hermes, ``tools.memory_tool.get_memory_dir()`` is the authority."""
+    import sys
+    import types
+
+    tools = types.ModuleType("tools")
+    memory_tool = types.ModuleType("tools.memory_tool")
+    memory_tool.get_memory_dir = lambda: tmp_path / "profile-memories"  # type: ignore[attr-defined]
+    tools.memory_tool = memory_tool  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "tools", tools)
+    monkeypatch.setitem(sys.modules, "tools.memory_tool", memory_tool)
+    assert provider._native_memory_file("user") == tmp_path / "profile-memories" / "USER.md"
 
 
 def test_unavailable_reason_when_server_url_missing() -> None:

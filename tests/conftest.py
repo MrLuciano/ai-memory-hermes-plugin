@@ -31,6 +31,12 @@ from provider import AiMemoryProvider
 def isolated_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Never read the active profile or connect to a real server in this suite."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
+    # Hermes' native memory store, as the mirror reads it after a write
+    # (``<HERMES_HOME>/memories/{MEMORY,USER}.md``).
+    memories = tmp_path / "hermes-home" / "memories"
+    memories.mkdir(parents=True, exist_ok=True)
+    (memories / "MEMORY.md").write_text("# entry", encoding="utf-8")
+    (memories / "USER.md").write_text("# user entry", encoding="utf-8")
     for key in (
         "AI_MEMORY_WORKSPACE", "AI_MEMORY_PROJECT", "AI_MEMORY_SEARCH_SCOPE",
         "AI_MEMORY_SERVER_URL", "AI_MEMORY_AUTH_TOKEN", "AI_MEMORY_API_KEY",
