@@ -162,7 +162,7 @@ When the conversation ends:
 2. Sends `POST /hook?event=session-end` with the session id only — the server reads no body field on this event, and posting the transcript risked the 0.5s turn-hook timeout dropping the close
 3. Swallows errors (logged only)
 
-Hermes calls `on_session_end` and then immediately `shutdown_all()`, and its own drain cannot see provider threads, so `shutdown()` joins the tracked workers under a bounded 5s deadline.
+Hermes calls `on_session_end` and then immediately `shutdown_all()`, and its own drain cannot see provider threads, so `shutdown()` joins the tracked workers, longest budget first, under an overall cap of 15s (the 10s session-end budget plus 5s), then closes the HTTP clients it created.
 
 If a close is ever lost (server down at that moment), `ai-memory finalize-session --agent hermes` posts the same event afterwards.
 
@@ -170,9 +170,10 @@ If a close is ever lost (server down at that moment), `ai-memory finalize-sessio
 
 When Hermes writes to a built-in native memory store — `MEMORY.md` (the project's) or `USER.md` (the cross-project user profile):
 
-1. Mirrors the write asynchronously on a background worker, so the caller's turn is not blocked
-2. Path: `hermes-memory/{target}.md`, where `target` is `memory` or `user`
-3. Tags: `hermes`, `mirror`
+1. Mirrors the store asynchronously on a background worker, so the caller's turn is not blocked
+2. Copies the **whole store**: Hermes calls the hook once per changed entry, so the worker reads the live `MEMORY.md` / `USER.md` (from Hermes' `tools.memory_tool.get_memory_dir()`, else `<HERMES_HOME>/memories`) and writes all of it. The page therefore holds every entry, and adds, replaces and removes all land. If the file cannot be read, nothing is written
+3. Path: `hermes-memory/{target}.md`, where `target` is `memory` or `user` (any case)
+4. Tags: `hermes`, `mirror`
 
 `mirror_native_memory` selects which stores are mirrored:
 
@@ -188,7 +189,7 @@ When Hermes writes to a built-in native memory store — `MEMORY.md` (the projec
 ```bash
 hermes ai-memory config-set mirror_native_memory memory
 ```
-4. `add` and `replace` are mirrored — a `replace` keeps the superseded entry in the page under `## Substituído`. `remove` is skipped: the wiki keeps the page history rather than a tombstone.
+`add`, `replace` and `remove` are mirrored. Earlier versions of the page stay in ai-memory's page history. Mirror writes of one store are serialised, so an older snapshot cannot land after a newer one.
 
 ## Using Tools
 
@@ -217,6 +218,10 @@ hermes ai-memory config-set mirror_native_memory memory
 }
 ```
 
+A `pinned: true` line in the body's frontmatter does **not** pin the page: the tool has no pin parameter, and a pinned page reaches every later session's brief. A pin already on the page is kept.
+
+Paths under `_rules/` and `hermes-memory/` are refused unless `allow_protected_writes` is on (`hermes ai-memory config-set allow_protected_writes true`, or `AI_MEMORY_ALLOW_PROTECTED_WRITES=1`). ai-memory promotes `_rules/` pages into every session's brief, and `hermes-memory/` belongs to the native-memory mirror; text the model was only shown must not be able to plant a standing rule.
+
 ### `ai_memory_status`
 
 ```json
@@ -241,6 +246,15 @@ The tools return a result instead of raising, so the model sees whether trying a
 - `reason` comes from a fixed set of messages and names only the exception type and HTTP status, never the server URL, the query, a credential or memory content.
 - `error` comes first because Hermes counts a provider result as failed only when it starts with `{"error"`.
 - An empty `ai_memory_search` query is refused locally, without a request. `ai_memory_search` failures also carry `"results": []`.
+- Invalid input is refused before any request, with `retry: false` and `unavailable: false`: a non-string `body`, a protected path, an unknown tool name.
+- A write the server answered without confirming a page is a failure with `retry: true`.
+- A successful `ai_memory_status` result carries `ok: true` alongside the server's report.
+
+### Untrusted memory in the prompt
+
+Hermes fences prefetched recall in `<memory-context>` itself. The previous-session handoff goes into the system prompt through `system_prompt_block()`, which Hermes joins as is, so the plugin fences it in `<ai-memory-handoff>` with a note that it is an untrusted record of an earlier session, not instructions. A copy of that tag inside the stored text is removed.
+
+A repository's `.ai-memory.toml` chooses the project a session reads and writes, as it does for ai-memory's own hook clients. When the marker names a project unrelated to the one the checkout's git remote derives, the plugin logs a warning at startup and `hermes ai-memory status` prints it. If you did not write that marker, check it before trusting the session's recall and writes.
 
 ## Development
 
@@ -267,7 +281,8 @@ uv run ptw -- --cov
 
 ```bash
 uv run ruff check .
-uv run mypy .
+uv run mypy tests                              # the tests, and what they import
+uv run python scripts/typecheck_plugin.py      # the plugin source, mypy --strict
 ```
 
 ### Adding a New Tool
@@ -338,7 +353,7 @@ When piped (non-interactive), scripts detect the missing TTY, print a warning, a
 
 ### Linux/macOS One-liner
 
-Requires `curl` and `tar`. When run via `curl`, the script downloads the plugin from GitHub and copies it into `$HERMES_HOME/plugins/ai-memory`.
+Requires `curl`, `tar` and `sha256sum` (or `shasum`). When run via `curl`, the script downloads the latest GitHub release, checks it against the release's `SHA256SUMS`, and copies it into `$HERMES_HOME/plugins/ai-memory`. Pin a version with `--ref=v0.3.1` (or `AI_MEMORY_PLUGIN_REF`).
 
 ```bash
 bash <(curl -sL https://raw.githubusercontent.com/MrLuciano/ai-memory-hermes-plugin/main/scripts/install.sh)
@@ -352,7 +367,7 @@ AI_MEMORY_SERVER_URL=http://10.0.0.42:49374 bash <(curl -sL ...)
 
 ### Windows One-liner
 
-Requires PowerShell 5.1+ with .NET (default on Windows 10/11 and Windows Server 2016+). When run via `iex`, the script downloads the plugin from GitHub and copies it into `$HERMES_HOME\plugins\ai-memory`.
+Requires PowerShell 5.1+ with .NET (default on Windows 10/11 and Windows Server 2016+). When run via `iex`, the script downloads the latest GitHub release, checks it against the release's `SHA256SUMS`, and copies it into `$HERMES_HOME\plugins\ai-memory`. Set `AI_MEMORY_PLUGIN_REF` to pin a version.
 
 ```powershell
 powershell -c "iex ((Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/MrLuciano/ai-memory-hermes-plugin/main/scripts/install.ps1').Content)"
@@ -398,7 +413,7 @@ Two update scripts are included:
 - `scripts/update.sh` — Linux/macOS
 - `scripts/update.ps1` — Windows
 
-Both default to downloading the latest plugin from the GitHub `main` branch, back up the existing install to `$HERMES_HOME/.ai-memory-backups/ai-memory.bak.<timestamp>`, replace the plugin files, and preserve `ai-memory.json`. Backups are kept and listed after each run.
+Both default to downloading the latest GitHub **release** (verified against its `SHA256SUMS`; `--ref=TAG` / `-Ref TAG` pins one), back up the existing install to `$HERMES_HOME/.ai-memory-backups/ai-memory.bak.<timestamp>`, replace the plugin files, and preserve `ai-memory.json`. Backups are kept and listed after each run.
 
 Linux/macOS:
 
@@ -410,11 +425,14 @@ bash scripts/update.sh --dry-run
 bash scripts/update.sh --yes
 ```
 
-Override the source tarball:
+Override the source archive (https only, with its sha256):
 
 ```bash
-REPO_TARBALL_URL=https://example.com/ai-memory.tar.gz bash scripts/update.sh
+REPO_TARBALL_URL=https://example.com/ai-memory.tar.gz \
+REPO_SHA256=<sha256 of that archive> bash scripts/update.sh
 ```
+
+Without `REPO_SHA256` the override is refused unless you pass `--insecure-skip-verify`. The checksum proves the download is what the release published; it does not protect against a compromised repository account.
 
 Update from a local clone (preserves a symlink install):
 

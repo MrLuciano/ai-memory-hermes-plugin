@@ -34,6 +34,10 @@
 - `uninstall.ps1` had no UTF-8 byte-order mark, so Windows PowerShell 5.1 read its em dashes as ANSI and failed to parse the script at all. It now has the BOM the other scripts have.
 - `install.sh` and `update.sh` left their download directory behind when they failed between the download and the end of the script. A `trap` now removes it on every exit.
 
+### Documentation (review #30)
+- The docs match the code again: the shutdown cap is 15 s, `register_cli(parser)` and the `update` subcommand are documented, `send_hook` logs at warning level, JSON secrets are stripped the next time the file is saved, and the env-var and authorization tables are complete.
+- New sections: verified release downloads (`SHA256SUMS`, `--ref`, `REPO_SHA256`), the marker mismatch warning, protected paths for tool writes, the fenced handoff and whole-file mirroring, with matching troubleshooting entries.
+
 ## [0.3.0] — 2026-12-02
 
 ### Fixed (review of the verified-write path, #27)

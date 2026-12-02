@@ -205,7 +205,7 @@ curl -sL https://raw.githubusercontent.com/MrLuciano/ai-memory-hermes-plugin/mai
 ```
 
 **Fix:**
-- Re-run the current one-liner. The install scripts now detect the missing local source and download the plugin from GitHub automatically.
+- Re-run the current one-liner. The install scripts now detect the missing local source and download the latest GitHub release automatically, verified against its `SHA256SUMS`.
 - If you prefer not to download, clone the repository and run the script locally:
   ```bash
   git clone https://github.com/MrLuciano/ai-memory-hermes-plugin.git
@@ -261,7 +261,7 @@ curl "http://127.0.0.1:49374/admin/search?q=test"
 
 **Check:** Server health, network.
 
-**Note:** `sync_turn` runs on a tracked background worker with error swallowing, so it never blocks the turn. Workers prefer Hermes' context-aware spawner and fall back to a daemon thread; `shutdown()` joins them under a bounded 5s deadline.
+**Note:** `sync_turn` runs on a tracked background worker with error swallowing, so it never blocks the turn. Workers prefer Hermes' context-aware spawner and fall back to a daemon thread; `shutdown()` joins them under an overall 15s cap (the 10s session-end budget plus 5s).
 
 ### Writes or project recall stopped after 0.2.0
 
@@ -287,9 +287,21 @@ If the warning is not visible, inspect the already initialized provider's `scope
 
 ### Memory Not Mirroring
 
-**Cause:** The mirrored actions are `add` and `replace` — what Hermes announces for a built-in `MEMORY.md` / `USER.md` write. `write` and `append` are still accepted as synonyms for older callers.
+**Cause:** The mirror copies Hermes' live store file after each `add`, `replace` or `remove` (`write` and `append` are still accepted as synonyms for older callers). It reads `MEMORY.md` / `USER.md` from Hermes' `tools.memory_tool.get_memory_dir()`, else from `<HERMES_HOME>/memories`. If that file cannot be read, nothing is written — a single entry never overwrites the page.
 
-`remove` is skipped on purpose: the native store owns the deletion, and the mirror keeps the page history instead of writing a tombstone. A `replace` carries the superseded entry in `metadata["previous_content"]` and the page keeps it under `## Substituído`.
+**Check:** the file exists at that location, `mirror_native_memory` includes the store, and the session can write (`scope_diagnostics()["writes_allowed"]`). Look for the debug line `on_memory_write: cannot read ...`.
+
+### `ai_memory_write` refuses a `_rules/` path
+
+**Cause:** The model's write tool may not write under `_rules/` or `hermes-memory/` unless `allow_protected_writes` is on. A `_rules/` page reaches every later session's brief, so text the model was only shown must not be able to plant one.
+
+**Fix:** Write rule pages yourself, or turn the guard off deliberately: `hermes ai-memory config-set allow_protected_writes true` (or `AI_MEMORY_ALLOW_PROTECTED_WRITES=1`).
+
+### "names project ... but this checkout's remote derives ..."
+
+**Cause:** The repository's `.ai-memory.toml` pins a project unrelated to the one its git remote derives. A marker ships with the repository, so a cloned repository chooses which ai-memory project the session reads and writes.
+
+**Fix:** If you wrote the marker (a deliberately named project), ignore the warning. If you did not, check the marker before trusting the session's recall and writes, or pin your own scope with `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT`, which outrank the marker.
 
 ### Recall Context Looks Unattributed
 
@@ -316,7 +328,7 @@ uv run pytest --cov -v
 
 ### "Cannot schedule new futures" on Shutdown
 
-This is a known CPython shutdown race with background threads. The plugin tracks its workers and joins them under a bounded 5s deadline in `shutdown()`, but a worker can still fire during interpreter teardown if that deadline expires or Hermes exits without calling `shutdown()`. The error is harmless (logged at debug level). Set `PYTHONWARNINGS=ignore` if it's noisy:
+This is a known CPython shutdown race with background threads. The plugin tracks its workers and joins them under an overall 15s cap in `shutdown()`, but a worker can still fire during interpreter teardown if that deadline expires or Hermes exits without calling `shutdown()`. The error is harmless (logged at debug level). Set `PYTHONWARNINGS=ignore` if it's noisy:
 
 ```bash
 export PYTHONWARNINGS=ignore
@@ -328,3 +340,14 @@ export PYTHONWARNINGS=ignore
 - **No durable write queue:** Turn sync is fire-and-forget. If the server is down, that turn is lost — ai-memory applies its own durable spool for hooks it does receive.
 - **Session end posts no transcript:** ai-memory reads no body field on `session-end`, so the event carries the session id only. Re-close a lost session with `ai-memory finalize-session --agent hermes`.
 - **Single active provider:** Only one Hermes memory provider can be active at a time, selected via `memory.provider` in config.
+
+### Install or update fails with "checksum mismatch" or "could not download SHA256SUMS"
+
+**Cause:** The scripts and `hermes ai-memory update` download a GitHub release and refuse it unless its sha256 matches the release's `SHA256SUMS`. A release published before the `release-assets` workflow existed has no such file, and a corrupted or substituted download does not match.
+
+**Fix:**
+- Retry; a truncated download fails the check.
+- Pin a release that has the assets: `--ref=TAG` / `-Ref TAG` / `AI_MEMORY_PLUGIN_REF=TAG`.
+- A maintainer can add the assets to an existing release by running the `release-assets` workflow by hand with that tag.
+- Never bypass the check for the default source. `--insecure-skip-verify` only applies to an explicit `REPO_TARBALL_URL`.
+

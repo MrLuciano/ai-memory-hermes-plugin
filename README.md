@@ -7,12 +7,12 @@ Connects [Hermes Agent](https://github.com/NousResearch/hermes-agent) to [ai-mem
 - **Background prefetch** — each turn's recall search runs on a tracked background worker after the turn and is injected before the next one
 - **Turn capture** — background sync after each completed turn
 - **Session finalization** — `session-end` hook on conversation close (the session id only, never the transcript)
-- **Memory mirroring** — built-in `MEMORY.md` / `USER.md` writes (`add`, `replace`) mirrored to the ai-memory wiki asynchronously, per store (`mirror_native_memory`)
+- **Memory mirroring** — after each built-in `MEMORY.md` / `USER.md` change (`add`, `replace`, `remove`), the whole store is mirrored to the ai-memory wiki asynchronously, per store (`mirror_native_memory`)
 - **Hermes CLI integration** — `hermes memory setup` plus the plugin's own `hermes ai-memory status | config | config-set | link | update`
 - **Scope that matches the other agents** — explicit config, then the nearest `.ai-memory.toml`, then a project derived from the checkout's git remote (or directory name)
 - **Safe in non-primary runs** — cron/subagent providers neither write nor consume the single-use handoff
 - **3 tool schemas** — `ai_memory_search`, `ai_memory_write`, `ai_memory_status`
-- **Tested** — pytest with a coverage gate (`fail_under` in `pyproject.toml`), linted with ruff, type-checked with mypy
+- **Tested** — pytest with a coverage gate (`fail_under` in `pyproject.toml`), linted with ruff, type-checked with mypy (the tests, and the plugin source with `--strict`)
 
 ## Quick Start
 
@@ -64,7 +64,7 @@ Hermes Agent → MemoryProvider ABC → AiMemoryProvider → AiMemoryClient → 
 | `on_memory_write(action, target, content)` | `POST /admin/write-page` for `add` / `replace` | Background worker (async) |
 | `handle_tool_call(name, args)` | Routes to search/write/status | Sync |
 
-Background workers prefer Hermes' `agent.memory_provider.spawn_context_thread` (contextvars, profile isolation) and fall back to a daemon thread when Hermes is not importable. Threads are tracked, and `shutdown()` joins them under a bounded 5s deadline so a session-end POST is not killed at process exit.
+Background workers prefer Hermes' `agent.memory_provider.spawn_context_thread` (contextvars, profile isolation) and fall back to a daemon thread when Hermes is not importable. Threads are tracked, and `shutdown()` joins them, longest budget first, under an overall 15s cap (the 10s session-end budget plus 5s), so a session-end POST is not killed at process exit.
 
 ## Configuration
 
@@ -79,6 +79,8 @@ Background workers prefer Hermes' `agent.memory_provider.spawn_context_thread` (
 | `AI_MEMORY_PROJECT` | `""` | Project name, overriding the file and the `.ai-memory.toml` marker |
 | `AI_MEMORY_CWD` | `""` | Session directory, overriding the Hermes `cwd` kwarg and `resolve_agent_cwd()` |
 | `AI_MEMORY_SEARCH_SCOPE` | `global` | Search/recall mode: `global` or `project` |
+| `AI_MEMORY_MIRROR_NATIVE_MEMORY` | `both` | Native stores mirrored into the wiki: `both`, `memory`, `user` or `none` |
+| `AI_MEMORY_ALLOW_PROTECTED_WRITES` | off | Let `ai_memory_write` write under `_rules/` and `hermes-memory/` (`1`/`true`/`yes`/`on`) |
 
 Env vars override file config, which overrides defaults. Secrets (`api_key`, `auth_token`) are **never persisted to `ai-memory.json`** — they must be set via environment variables.
 
@@ -176,7 +178,9 @@ For automatic folder routing, set `hermes ai-memory config-set search_scope proj
 
 `api_key` and `auth_token` are treated as **env-only secrets**:
 - They are **never written** to `ai-memory.json` by `save_config()` or `hermes memory setup`
-- If they already exist in the JSON file (e.g. from a previous version), they are **stripped on next load**
+- If they already exist in the JSON file (e.g. from a previous version), they are still read, but **stripped the next time the file is saved** (`config-set`, `hermes memory setup`, an update that restores the config)
+- `config-set auth_token …` does not print the value back
+- The client logs a warning when a token is configured and `server_url` is plain `http://` to a host that is not loopback
 - Set them via environment variables and add to your shell profile or systemd environment:
 
 ```bash
@@ -212,12 +216,17 @@ hermes ai-memory config-set auth_token my-secret
 | `ai_memory_write` | Write a new wiki page | `path` (req), `body` (req), `tags` (opt) |
 | `ai_memory_status` | Server health check | none |
 
+Every tool answers with a result, never an exception; a failure is `{"error", "ok": false, "unavailable", "retry", "reason"}` (see the [guide](docs/guide.md#when-the-store-cannot-answer)). `ai_memory_write` never pins a page from a `pinned: true` line in the body, and refuses `_rules/` and `hermes-memory/` paths unless `allow_protected_writes` is on.
+
+The previous-session handoff is fenced in `<ai-memory-handoff>` in the system prompt and labelled as untrusted reference data. When a repository's `.ai-memory.toml` names a project unrelated to its git remote, the plugin warns at startup.
+
 ## Development
 
 ```bash
 uv sync
 uv run ruff check .
-uv run mypy .
+uv run mypy tests
+uv run python scripts/typecheck_plugin.py   # mypy --strict on the plugin source
 uv run pytest --cov
 ```
 
@@ -230,19 +239,30 @@ plugins/memory/ai-memory/
 ├── provider.py       # AiMemoryProvider
 ├── client.py         # AiMemoryClient (httpx)
 ├── config.py         # AiMemoryConfig + persistence
+├── spool.py          # Durable spool for undelivered hook events
 ├── cli.py            # CLI subcommands
 └── README.md         # In-plugin readme
+scripts/
+├── install.sh / install.ps1       # Install (verified release download)
+├── update.sh / update.ps1         # Update (verified release download)
+├── uninstall.sh / uninstall.ps1   # Uninstall
+└── typecheck_plugin.py            # mypy --strict on the plugin source
+.github/workflows/
+└── release-assets.yml             # Release archives + SHA256SUMS
 tests/
-├── test_config.py           # 29 tests
-├── test_client.py           # 32 tests
-├── test_provider.py         # 48 tests
-├── test_entry.py            # 14 tests
-├── test_cli.py              # 18 tests
-├── test_1281_compat.py      # 38 tests
-├── test_legacy_scope.py     # 24 tests
-├── test_directory_scope.py  # 39 tests
-├── test_scope_derivation.py # 29 tests
-└── test_cwd_diagnostics.py  # 9 tests
+├── test_client.py            # 109 tests
+├── test_provider.py          # 96 tests
+├── test_scope_derivation.py  # 55 tests
+├── test_cli.py               # 46 tests
+├── test_directory_scope.py   # 45 tests
+├── test_1281_compat.py       # 38 tests
+├── test_spool.py             # 38 tests
+├── test_tool_errors.py       # 38 tests
+├── test_config.py            # 35 tests
+├── test_legacy_scope.py      # 24 tests
+├── test_upstream_contracts.py # 19 tests
+├── test_entry.py             # 16 tests
+└── test_cwd_diagnostics.py   # 9 tests
 ```
 
 ## Requirements
@@ -276,7 +296,7 @@ Pre-flight checks verify: Hermes CLI availability, Hermes process status, ai-mem
 
 ### One-liner (Linux/macOS)
 
-Requires `curl` and `tar`. The script downloads the plugin from GitHub when run via `curl`, then copies it into `$HERMES_HOME/plugins/ai-memory`.
+Requires `curl`, `tar` and `sha256sum` (or `shasum`). When run via `curl`, the script downloads the latest GitHub **release**, checks it against the release's `SHA256SUMS` and aborts on a mismatch, then copies it into `$HERMES_HOME/plugins/ai-memory`. Pin a version with `--ref=TAG` (or `AI_MEMORY_PLUGIN_REF`). `REPO_TARBALL_URL` overrides the source only over `https://` and with `REPO_SHA256`. The checksum proves the download is what the release published; it does not protect against a compromised repository account.
 
 ```bash
 bash <(curl -sL https://raw.githubusercontent.com/MrLuciano/ai-memory-hermes-plugin/main/scripts/install.sh)
@@ -302,7 +322,7 @@ AI_MEMORY_SERVER_URL=http://10.0.0.42:49374 bash <(curl -sL ...)
 
 ### Windows (PowerShell)
 
-Requires PowerShell 5.1+ with .NET (default on Windows 10/11 and Windows Server 2016+). The script downloads the plugin from GitHub when run via `iex`, then copies it into `$HERMES_HOME\plugins\ai-memory`.
+Requires PowerShell 5.1+ with .NET (default on Windows 10/11 and Windows Server 2016+). When run via `iex`, the script downloads the latest GitHub release, checks it against the release's `SHA256SUMS`, then copies it into `$HERMES_HOME\plugins\ai-memory`. Set `AI_MEMORY_PLUGIN_REF` to pin a version.
 
 ```powershell
 powershell -c "iex ((Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/MrLuciano/ai-memory-hermes-plugin/main/scripts/install.ps1').Content)"
@@ -344,7 +364,7 @@ Windows (PowerShell):
 
 ### Update
 
-Fetches the latest plugin files from GitHub, backs up the current install to `$HERMES_HOME/.ai-memory-backups/ai-memory.bak.<timestamp>`, replaces the plugin, and preserves `ai-memory.json`.
+Fetches the latest GitHub release (verified against its `SHA256SUMS`; `--ref=TAG` / `-Ref TAG` pins one), backs up the current install to `$HERMES_HOME/.ai-memory-backups/ai-memory.bak.<timestamp>`, replaces the plugin, and preserves `ai-memory.json`.
 
 Linux/macOS:
 
