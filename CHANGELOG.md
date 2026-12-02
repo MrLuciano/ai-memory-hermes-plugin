@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-02
+
 ### Fixed (review of the verified-write path, #27)
 
 - `ai_memory_write` with `tags` sent as a string stored one tag per character. Tags are now coerced: a string is one tag, and non-string items are dropped.

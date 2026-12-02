@@ -219,7 +219,7 @@ Creates a symlink `$HERMES_HOME/plugins/ai-memory → <plugin_dir>`.
 
 ```yaml
 name: ai-memory
-version: 0.2.4
+version: 0.3.0
 description: "ai-memory wiki-backed long-term memory provider"
 kind: exclusive
 python_dependencies:
