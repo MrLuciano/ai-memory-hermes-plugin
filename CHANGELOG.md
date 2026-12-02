@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Tests
+
+- Covered the CLI and hook-spool error paths that the suite never reached: `config-set` reporting a skipped key, `link` against an existing directory or an OS refusal, `update` with a failed download, an archive without the plugin, a local or symlinked install, a misplaced install, a restored (secret-stripped or unparseable) backup config and a failed verification; and a spool that cannot create its directory, fails mid-write, holds malformed or foreign entries, hits the item or byte cap, or cannot rewrite an attempt count. Coverage is back above the `fail_under = 89` gate, which `uv run pytest --cov=plugins` was failing.
+
+### Documentation
+
+- The README no longer hard-codes a test count. It claimed 277 passing tests when there were 342, and any fixed number goes stale with the next test.
+
 ## [0.2.4] — 2026-12-02
 
 ### Fixed

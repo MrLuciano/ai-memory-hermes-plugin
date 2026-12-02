@@ -12,7 +12,7 @@ Connects [Hermes Agent](https://github.com/NousResearch/hermes-agent) to [ai-mem
 - **Scope that matches the other agents** — explicit config, then the nearest `.ai-memory.toml`, then a project derived from the checkout's git remote (or directory name)
 - **Safe in non-primary runs** — cron/subagent providers neither write nor consume the single-use handoff
 - **3 tool schemas** — `ai_memory_search`, `ai_memory_write`, `ai_memory_status`
-- **277 passing tests** (3 skipped) — linted with ruff, type-checked with mypy
+- **Tested** — pytest with a coverage gate (`fail_under` in `pyproject.toml`), linted with ruff, type-checked with mypy
 
 ## Quick Start
 

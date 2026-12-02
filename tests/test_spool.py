@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable
 from pathlib import Path
 
 import httpx
+import pytest
 import spool
 from client import AiMemoryClient
 from config import AiMemoryConfig
@@ -222,3 +224,171 @@ def test_a_spooled_event_is_visible_to_the_drain(tmp_path: Path) -> None:
     assert len(items) == 1
     assert used == files
     assert spool.spool_health(sd)["pending"] == 1
+
+
+# --- I/O failures: the spool must degrade, never raise into the hook path ---
+
+
+def _entry_files(sd: Path) -> list[Path]:
+    return sorted(sd.glob("*.json"))
+
+
+def test_enqueue_reports_an_uncreatable_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(self: Path, *args: object, **kwargs: object) -> None:
+        raise PermissionError("read-only profile")
+
+    monkeypatch.setattr(Path, "mkdir", refuse)
+    assert spool.enqueue(tmp_path / "spool", "http://x/hook?event=e", {"b": 1}) is False
+
+
+def test_enqueue_cleans_up_after_a_failed_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full disk mid-write leaves neither the event nor its temporary file."""
+    sd = spool.spool_dir(str(tmp_path))
+
+    def full_disk(fd: int) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(spool.os, "fsync", full_disk)
+    assert spool.enqueue(sd, "http://x/hook?event=e", {"b": 1}) is False
+    assert list(sd.iterdir()) == []
+
+
+def test_enqueue_survives_a_failed_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sd = spool.spool_dir(str(tmp_path))
+
+    def fail_replace(self: Path, target: object) -> Path:
+        raise OSError("rename refused")
+
+    def fail_unlink(self: Path, missing_ok: bool = False) -> None:
+        raise OSError("unlink refused")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    monkeypatch.setattr(Path, "unlink", fail_unlink)
+    assert spool.enqueue(sd, "http://x/hook?event=e", {"b": 1}) is False
+
+
+@pytest.mark.parametrize(
+    "content",
+    ['["a", "list"]', '{"body": {}}', '{"url": 3, "body": {}}', '{"url": "http://x/hook"}'],
+)
+def test_malformed_entries_are_dropped(tmp_path: Path, content: str) -> None:
+    """Valid JSON of the wrong shape is as undeliverable as a corrupt file."""
+    sd = spool.spool_dir(str(tmp_path))
+    sd.mkdir(parents=True)
+    bad = sd / "1-1.json"
+    bad.write_text(content)
+    assert spool.build_batch(sd) == ([], [])
+    assert not bad.exists()
+
+
+def test_pending_ignores_foreign_files_and_directories(tmp_path: Path) -> None:
+    sd = spool.spool_dir(str(tmp_path))
+    spool.enqueue(sd, "http://x/hook?event=e", {"b": 1})
+    (sd / "notes.txt").write_text("not an event")
+    (sd / "1-1.json.tmp").write_text("{}")
+    (sd / "2-2.json").mkdir()
+    assert spool.pending(sd) == _entry_files(sd)[:1]
+    assert len(spool.pending(sd)) == 1
+
+
+def test_pending_of_a_missing_or_unreadable_directory_is_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert spool.pending(tmp_path / "absent") == []
+    sd = spool.spool_dir(str(tmp_path))
+    sd.mkdir(parents=True)
+
+    def refuse(self: Path) -> object:
+        raise PermissionError("no read access")
+
+    monkeypatch.setattr(Path, "iterdir", refuse)
+    assert spool.pending(sd) == []
+
+
+def test_a_batch_respects_the_item_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Events past the cap stay spooled for the next drain, in order."""
+    monkeypatch.setattr(spool, "MAX_BATCH_ITEMS", 2)
+    sd = spool.spool_dir(str(tmp_path))
+    for n in range(3):
+        spool.enqueue(sd, f"http://x/hook?event=e{n}", {"n": n})
+    items, used = spool.build_batch(sd)
+    assert [item["body"] for item in items] == [{"n": 0}, {"n": 1}]
+    assert used == _entry_files(sd)[:2]
+
+
+def test_a_batch_respects_the_byte_cap_but_always_takes_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One oversized event still drains alone, so it cannot block the spool."""
+    monkeypatch.setattr(spool, "MAX_BATCH_BYTES", 10)
+    sd = spool.spool_dir(str(tmp_path))
+    spool.enqueue(sd, "http://x/hook?event=big", {"text": "x" * 100})
+    spool.enqueue(sd, "http://x/hook?event=next", {"text": "y"})
+    items, used = spool.build_batch(sd)
+    assert len(items) == 1
+    assert items[0]["body"] == {"text": "x" * 100}
+
+
+def test_a_non_object_body_is_sent_as_an_empty_body(tmp_path: Path) -> None:
+    sd = spool.spool_dir(str(tmp_path))
+    sd.mkdir(parents=True)
+    (sd / "1-1.json").write_text(json.dumps({
+        "url": "http://x/hook?event=e", "body": "text", "created_ms": int(time.time() * 1000),
+    }))
+    items, _ = spool.build_batch(sd)
+    assert items == [{"url": "http://x/hook?event=e", "body": {}}]
+
+
+def test_an_exhausted_event_is_dropped_even_if_the_unlink_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sd = spool.spool_dir(str(tmp_path))
+    sd.mkdir(parents=True)
+    (sd / "1-1.json").write_text(
+        json.dumps({"url": "http://x/hook", "body": {}, "created_ms": 0,
+                    "attempts": spool.MAX_ATTEMPTS})
+    )
+    (sd / "2-2.json").write_text("{corrupt")
+
+    def refuse(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    assert spool.build_batch(sd) == ([], [])
+
+
+def test_acknowledge_tolerates_a_file_already_gone(tmp_path: Path) -> None:
+    spool.acknowledge([tmp_path / "1-1.json"])
+
+
+def test_count_attempt_increments_and_skips_corrupt_entries(tmp_path: Path) -> None:
+    sd = spool.spool_dir(str(tmp_path))
+    spool.enqueue(sd, "http://x/hook?event=e", {"b": 1})
+    good = _entry_files(sd)[0]
+    corrupt = sd / "0-0.json"
+    corrupt.write_text("{corrupt")
+    spool.count_attempt([good, corrupt])
+    assert json.loads(good.read_text())["attempts"] == 1
+    assert corrupt.read_text() == "{corrupt"
+
+
+def test_count_attempt_survives_a_failed_rewrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The attempt is simply not recorded; the event stays spooled unchanged."""
+    sd = spool.spool_dir(str(tmp_path))
+    spool.enqueue(sd, "http://x/hook?event=e", {"b": 1})
+    good = _entry_files(sd)[0]
+
+    def full_disk(fd: int) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(spool.os, "fsync", full_disk)
+    spool.count_attempt([good])
+    assert json.loads(good.read_text())["attempts"] == 0
