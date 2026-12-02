@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any
 from unittest.mock import ANY, MagicMock
@@ -872,3 +873,79 @@ def test_a_failed_read_keeps_the_canonical_path() -> None:
     assert wiki.read_paths == ["_rules/x.md"]
     assert wiki.writes[0]["path"] == "_rules/x.md"
     assert "existed" not in result
+
+
+# --- #27 finding 4: writes to one page are serialised ---
+
+
+class _SlowFirstWrite(_FakeWiki):
+    """Holds the first POST until released, so a second write can race it."""
+
+    def __init__(self, page: dict[str, object] | None) -> None:
+        super().__init__(page)
+        self.in_post = threading.Event()
+        self.release = threading.Event()
+        self._first = True
+        self._guard = threading.Lock()
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/admin/write-page":
+            with self._guard:
+                first, self._first = self._first, False
+            if first:
+                self.in_post.set()
+                assert self.release.wait(5)
+        return super().__call__(request)
+
+
+def test_a_second_write_waits_instead_of_skipping_on_stale_state() -> None:
+    """Page holds A; write B is in flight; write A must not be skipped as unchanged.
+
+    Unlocked, the second write read A, judged itself a no-op and returned;
+    B then landed, and the newest content (A) was lost.
+    """
+    wiki = _SlowFirstWrite(_page("A"))
+    client = _wiki_client(wiki)
+    results: dict[str, dict[str, Any]] = {}
+
+    first = threading.Thread(
+        target=lambda: results.__setitem__(
+            "B", client.write_page("x", "B", workspace="w", project="p"))
+    )
+    second = threading.Thread(
+        target=lambda: results.__setitem__(
+            "A", client.write_page("x", "A", workspace="w", project="p"))
+    )
+    first.start()
+    assert wiki.in_post.wait(5)
+    second.start()
+    second.join(0.3)
+    assert second.is_alive(), "the second write must wait for the first"
+    wiki.release.set()
+    first.join(5)
+    second.join(5)
+
+    assert "unchanged" not in results["A"]
+    assert wiki.page is not None and wiki.page["body"] == "A"
+    assert [w["body"] for w in wiki.writes] == ["B", "A"]
+
+
+def test_a_write_to_another_page_is_not_blocked() -> None:
+    wiki = _SlowFirstWrite(None)
+    client = _wiki_client(wiki)
+    blocked = threading.Thread(
+        target=lambda: client.write_page("x", "B", workspace="w", project="p")
+    )
+    blocked.start()
+    assert wiki.in_post.wait(5)
+    # Same client, different page: completes while x is held.
+    assert client.write_page("y", "C", workspace="w", project="p")["page_id"] == "p1"
+    wiki.release.set()
+    blocked.join(5)
+
+
+def test_both_spellings_of_a_page_share_one_lock() -> None:
+    client = AiMemoryClient(AiMemoryConfig(server_url="http://x:49374"))
+    assert client._page_lock("w", "p", "x.md") is client._page_lock("w", "p", "x.md")
+    assert client._page_lock("w", "p", "x.md") is not client._page_lock("w", "p", "y.md")
+    assert client._page_lock("w", "p", "x.md") is not client._page_lock("w", "q", "x.md")

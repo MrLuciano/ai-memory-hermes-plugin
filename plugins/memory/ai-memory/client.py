@@ -188,6 +188,12 @@ class AiMemoryClient:
         # Per-client event counter, used to mint a stable retry identity.
         self._lock = threading.Lock()
         self._event_seq = 0
+        # One lock per page, so read -> compare -> POST is atomic per page.
+        # Keyed by (workspace, project, canonical path): ``x`` and ``x.md``
+        # share a key, and only the ``x`` spelling can resolve to a legacy
+        # page, so one key covers every spelling of the same page. The map
+        # grows with the distinct pages a process writes, which is small.
+        self._page_locks: dict[tuple[str, str, str], threading.Lock] = {}
 
     def last_failure(self) -> str:
         """Transport failure pausing this client, or ``""`` while it is healthy."""
@@ -378,6 +384,42 @@ class AiMemoryClient:
         if not workspace.strip() or not project.strip():
             raise ValueError("write_page requires both workspace and project")
         canonical = normalise_page_path(path)
+        with self._page_lock(workspace, project, canonical):
+            return self._write_page_locked(
+                path, canonical, body, tags, tier, pinned, workspace, project
+            )
+
+    def _page_lock(self, workspace: str, project: str, canonical: str) -> threading.Lock:
+        """The lock serialising writes to one page.
+
+        The read before a write decides whether to keep a pin and whether
+        the write is a no-op. Without the lock, two background mirror writes
+        to the same page could interleave: the second read stale state, judged
+        its write unchanged and skipped it, and the first then landed. The
+        newest content was lost.
+
+        ``threading.Lock`` is not FIFO, so two writes queued at the same
+        moment may still land in either order, as before verified writes.
+        The lock removes the stale-read skip, not that ordering.
+        """
+        key = (workspace, project, canonical)
+        with self._lock:
+            lock = self._page_locks.get(key)
+            if lock is None:
+                lock = self._page_locks[key] = threading.Lock()
+            return lock
+
+    def _write_page_locked(
+        self,
+        path: str,
+        canonical: str,
+        body: str,
+        tags: list[str] | None,
+        tier: str | None,
+        pinned: bool,
+        workspace: str,
+        project: str,
+    ) -> dict[str, Any]:
         tag_list = _coerce_tags(tags)
 
         known, existing = self._read_quietly(canonical, workspace, project)
