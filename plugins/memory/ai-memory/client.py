@@ -343,7 +343,7 @@ class AiMemoryClient:
         body: str,
         tags: list[str] | None = None,
         tier: str | None = None,
-        pinned: bool = False,
+        pinned: bool | None = None,
         workspace: str = "",
         project: str = "",
     ) -> dict[str, Any]:
@@ -416,7 +416,7 @@ class AiMemoryClient:
         body: str,
         tags: list[str] | None,
         tier: str | None,
-        pinned: bool,
+        pinned: bool | None,
         workspace: str,
         project: str,
     ) -> dict[str, Any]:
@@ -435,7 +435,13 @@ class AiMemoryClient:
             if legacy is not None:
                 canonical, existing = bare, legacy
         live = _frontmatter(existing)
-        pin = bool(pinned or _declares_pinned(body) or live.get("pinned") is True)
+        # ``None`` (the default) keeps the pin: the live page's, or one the
+        # body's frontmatter declares. An explicit ``True``/``False`` is the
+        # caller's decision and wins over both, so a page can be unpinned.
+        if pinned is None:
+            pin = _declares_pinned(body) or live.get("pinned") is True
+        else:
+            pin = pinned
 
         payload: dict[str, Any] = {
             "path": canonical,

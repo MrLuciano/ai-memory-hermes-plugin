@@ -1242,6 +1242,9 @@ class AiMemoryProvider(MemoryProvider):
             return self._tool_failure(
                 "Write disabled: project scope is unknown or this is a non-primary run",
                 retry=False,
+                # The store is fine - search still works - so the model must
+                # not read this as "ai-memory is down".
+                unavailable=False,
                 error="Write disabled: project scope is unknown or non-primary",
             )
         raw_path = str(args.get("path") or "")

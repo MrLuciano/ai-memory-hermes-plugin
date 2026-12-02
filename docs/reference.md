@@ -121,7 +121,7 @@ The canonical wiki path: `\` becomes `/`, leading `./` and `/` and repeated `//`
 
 Returns `{ path, workspace, project, title, body, frontmatter, served_from?, expired? }`, or `None` for a missing page or an unknown project (both 404). There is no `page_id`.
 
-#### `write_page(path, body, tags=None, tier=None, pinned=False, workspace="", project="") → dict`
+#### `write_page(path, body, tags=None, tier=None, pinned=None, workspace="", project="") → dict`
 
 **HTTP:** `GET /admin/read-page`, then `POST /admin/write-page`  
 **Timeout:** 2s for the read, 10s for the write  
@@ -131,7 +131,7 @@ Both scope fields are required by the server. The plugin fails locally with a cl
 
 The path is normalised first. The live page is then read. If the `.md` page does not exist but a page saved before canonical paths does (`_rules/x` for `_rules/x.md`), that legacy page is updated in place instead of being left live next to a new one. Then:
 
-- **a pin survives**. ai-memory removes a pin that a write does not resend, so `pinned` is sent when the live page is pinned or the body's own frontmatter declares `pinned: true`;
+- **a pin survives**. ai-memory removes a pin that a write does not resend, so with `pinned=None` (the default) `pinned` is sent when the live page is pinned or the body's own frontmatter declares `pinned: true`. An explicit `pinned=True` or `pinned=False` wins, so `pinned=False` unpins;
 - **a write that would change nothing is skipped**: same body, tags, tier and pin as the live page. A tags-only or tier-only change is still written;
 - **the result says what it replaced**: `existed` and `previous_chars`. `existed` is omitted when the read failed, which never blocks the write.
 

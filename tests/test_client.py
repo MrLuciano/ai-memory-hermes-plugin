@@ -949,3 +949,28 @@ def test_both_spellings_of_a_page_share_one_lock() -> None:
     assert client._page_lock("w", "p", "x.md") is client._page_lock("w", "p", "x.md")
     assert client._page_lock("w", "p", "x.md") is not client._page_lock("w", "p", "y.md")
     assert client._page_lock("w", "p", "x.md") is not client._page_lock("w", "q", "x.md")
+
+
+# --- #27 finding 7: an explicit pinned=False unpins ---
+
+
+def test_an_explicit_unpin_is_sent_and_not_skipped() -> None:
+    wiki = _FakeWiki(_page("same", pinned=True))
+    result = _wiki_client(wiki).write_page("x", "same", pinned=False, workspace="w",
+                                           project="p")
+    assert len(wiki.writes) == 1
+    assert "pinned" not in wiki.writes[0]
+    assert "unchanged" not in result
+
+
+def test_an_explicit_unpin_overrides_a_body_declaration() -> None:
+    wiki = _FakeWiki()
+    _wiki_client(wiki).write_page("x", "---\npinned: true\n---\nbody", pinned=False,
+                                  workspace="w", project="p")
+    assert "pinned" not in wiki.writes[0]
+
+
+def test_the_default_keeps_the_live_pin() -> None:
+    wiki = _FakeWiki(_page("old", pinned=True))
+    _wiki_client(wiki).write_page("x", "new", workspace="w", project="p")
+    assert wiki.writes[0]["pinned"] is True

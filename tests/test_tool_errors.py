@@ -143,6 +143,8 @@ def test_a_write_without_a_scope_is_refused_without_a_request() -> None:
     assert seen == []
     assert result["ok"] is False
     assert result["retry"] is False
+    # The store is fine (search still works): not "unavailable".
+    assert result["unavailable"] is False
     assert "scope" in result["error"]
 
 
