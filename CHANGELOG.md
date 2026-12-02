@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.4] — 2026-12-02
+
 ### Fixed
 
 - `hermes ai-memory` now works. `register_cli` received a `_SubParsersAction`, but Hermes passes the plugin's own `ArgumentParser` (`hermes_cli/main.py::_attach_plugin_cli_command`), so every call raised `AttributeError` - swallowed at debug level - and the command was left with no subcommands. The subcommands now live under a subparser group, as the upstream docs show. The test that missed it passed the assumed shape rather than the one Hermes sends.
