@@ -365,3 +365,18 @@ def test_marker_briefing_is_empty_without_cwd_or_marker(
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     assert marker_briefing("") == {}
     assert marker_briefing(str(empty)) == {}
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [("1", True), ("true", True), ("ON", True), ("0", False), ("no", False)]
+)
+def test_allow_protected_writes_from_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str, expected: bool
+) -> None:
+    monkeypatch.setenv("AI_MEMORY_ALLOW_PROTECTED_WRITES", value)
+    assert load_config(str(tmp_path)).allow_protected_writes is expected
+
+
+def test_allow_protected_writes_is_off_by_default(tmp_path: Path) -> None:
+    assert load_config(str(tmp_path)).allow_protected_writes is False
+

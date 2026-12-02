@@ -344,6 +344,8 @@ class AiMemoryClient:
         pinned: bool | None = None,
         workspace: str = "",
         project: str = "",
+        *,
+        honour_body_pin: bool = True,
     ) -> dict[str, Any]:
         """Write or update one page, and report what actually happened.
 
@@ -370,6 +372,12 @@ class AiMemoryClient:
 
         A failed read never turns a write into an error: the write then goes
         ahead exactly as it would have without the read.
+
+        ``honour_body_pin=False`` ignores a ``pinned: true`` line in the
+        body's frontmatter, so only the live page's pin (or an explicit
+        ``pinned``) decides. The model's ``ai_memory_write`` uses it: the tool
+        has no pin parameter, and a pinned page reaches every later session's
+        brief.
         """
         # ai-memory's ``WritePageAdminRequest`` declares ``workspace`` and
         # ``project`` as required strings, not options
@@ -384,7 +392,8 @@ class AiMemoryClient:
         canonical = normalise_page_path(path)
         with self._page_lock(workspace, project, canonical):
             return self._write_page_locked(
-                path, canonical, body, tags, tier, pinned, workspace, project
+                path, canonical, body, tags, tier, pinned, workspace, project,
+                honour_body_pin=honour_body_pin,
             )
 
     def _page_lock(self, workspace: str, project: str, canonical: str) -> threading.Lock:
@@ -417,6 +426,8 @@ class AiMemoryClient:
         pinned: bool | None,
         workspace: str,
         project: str,
+        *,
+        honour_body_pin: bool = True,
     ) -> dict[str, Any]:
         tag_list = _coerce_tags(tags)
 
@@ -437,7 +448,7 @@ class AiMemoryClient:
         # body's frontmatter declares. An explicit ``True``/``False`` is the
         # caller's decision and wins over both, so a page can be unpinned.
         if pinned is None:
-            pin = _declares_pinned(body) or live.get("pinned") is True
+            pin = (honour_body_pin and _declares_pinned(body)) or live.get("pinned") is True
         else:
             pin = pinned
 

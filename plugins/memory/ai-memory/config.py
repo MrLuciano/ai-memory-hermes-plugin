@@ -28,6 +28,7 @@ _ENV_MAP: dict[str, str] = {
     "AI_MEMORY_PROJECT": "project",
     "AI_MEMORY_SEARCH_SCOPE": "search_scope",
     "AI_MEMORY_MIRROR_NATIVE_MEMORY": "mirror_native_memory",
+    "AI_MEMORY_ALLOW_PROTECTED_WRITES": "allow_protected_writes",
 }
 
 # Scope keys ``.ai-memory.toml`` may pin, in the server's own order.
@@ -50,10 +51,24 @@ class AiMemoryConfig:
     # Which native memory stores are mirrored into the wiki: "both" (default),
     # "memory", "user" or "none". See provider.on_memory_write.
     mirror_native_memory: str = "both"
+    # Whether the model's ``ai_memory_write`` may write under the protected
+    # prefixes (``_rules/``, ``hermes-memory/``). Off by default: a rule page
+    # is promoted into every later session's brief, so text the model was
+    # merely shown must not be able to plant one. See provider._write.
+    allow_protected_writes: bool = False
 
     def __post_init__(self) -> None:
         _validate_search_scope(self.search_scope)
         _validate_mirror_native_memory(self.mirror_native_memory)
+        # The env var and a hand-edited JSON file may carry a string.
+        self.allow_protected_writes = _coerce_flag(self.allow_protected_writes)
+
+
+def _coerce_flag(value: Any) -> bool:
+    """A config flag as a bool: ``true``/``1``/``yes``/``on`` (any case) is on."""
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
 def _validate_search_scope(value: Any) -> None:
@@ -109,6 +124,13 @@ def get_config_schema() -> list[dict[str, Any]]:
             "choices": ["both", "memory", "user", "none"],
             "required": False,
             "env_var": "AI_MEMORY_MIRROR_NATIVE_MEMORY",
+        },
+        {
+            "key": "allow_protected_writes",
+            "description": "Let ai_memory_write write under _rules/ and hermes-memory/",
+            "default": False,
+            "required": False,
+            "env_var": "AI_MEMORY_ALLOW_PROTECTED_WRITES",
         },
         {
             "key": "workspace",

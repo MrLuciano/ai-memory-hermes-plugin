@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Security (review #30)
+
+- The previous-session handoff (and the project brief ai-memory appends to it) went into the system prompt as plain text. Hermes fences prefetched recall itself, but joins `system_prompt_block()` as-is. The handoff is now wrapped in `<ai-memory-handoff>` with a note that it is an untrusted record of a previous session, not instructions. A copy of the tag inside the stored text is stripped, so it cannot close the fence early.
+- `ai_memory_write` no longer pins a page because the body's frontmatter says `pinned: true`. The tool has no pin parameter, and a pinned page reaches every later session's brief. A pin already on the page is still kept. `write_page(..., honour_body_pin=False)` is the new client option behind this.
+- `ai_memory_write` refuses paths under `_rules/` and `hermes-memory/` unless the new `allow_protected_writes` setting (env `AI_MEMORY_ALLOW_PROTECTED_WRITES`) is on. Text the model was merely shown could otherwise plant a standing rule. The refusal is a tool result with `retry: false` and `unavailable: false`. The native-memory mirror is not affected.
+
 ### Fixed (security and quality review, #30)
 
 - A marker's routing settings were read from `.ai-memory.toml` in the working directory, not from the settings marker the walk found. From a subdirectory of a marked repository, every routing flag (`project_strategy`, the delivery flags, `profile_*`, retrieval limits) was lost. They now come from the marker that resolved the scope.

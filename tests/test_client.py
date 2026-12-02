@@ -582,6 +582,22 @@ def test_a_pin_declared_in_the_body_frontmatter_is_sent() -> None:
     assert wiki.writes[0]["pinned"] is True
 
 
+def test_a_body_pin_is_ignored_when_not_honoured() -> None:
+    """The model's tool write cannot pin a page through its body (#30)."""
+    wiki = _FakeWiki()
+    body = "---\ntitle: Rule\npinned: true\n---\n# Rule\n"
+    _wiki_client(wiki).write_page("x", body, workspace="w", project="p", honour_body_pin=False)
+    assert "pinned" not in wiki.writes[0]
+
+
+def test_a_live_pin_survives_when_the_body_pin_is_not_honoured() -> None:
+    wiki = _FakeWiki(_page("old body", pinned=True))
+    _wiki_client(wiki).write_page(
+        "x", "new body", workspace="w", project="p", honour_body_pin=False
+    )
+    assert wiki.writes[0]["pinned"] is True
+
+
 @pytest.mark.parametrize(
     "body",
     [

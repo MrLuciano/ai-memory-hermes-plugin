@@ -40,6 +40,7 @@ def isolated_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for key in (
         "AI_MEMORY_WORKSPACE", "AI_MEMORY_PROJECT", "AI_MEMORY_SEARCH_SCOPE",
         "AI_MEMORY_SERVER_URL", "AI_MEMORY_AUTH_TOKEN", "AI_MEMORY_API_KEY",
+        "AI_MEMORY_MIRROR_NATIVE_MEMORY", "AI_MEMORY_ALLOW_PROTECTED_WRITES",
     ):
         monkeypatch.delenv(key, raising=False)
 
