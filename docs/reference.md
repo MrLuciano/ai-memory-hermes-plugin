@@ -152,7 +152,7 @@ Returns the server's status report. The lifetime counters are nested under `coun
 **Timeout:** `timeout` when given, else `HOOK_TIMEOUT` (0.5s); the provider passes `SESSION_END_TIMEOUT` (10s) for `session-end` and `PRE_COMPACT_TIMEOUT` (2s) for `pre-compact`  
 **Errors:** Swallowed (logged at exception level)
 
-Dropped without a request while the client is paused: after `FAILURE_THRESHOLD` (3) consecutive transport failures it stops calling the server for `COOLDOWN_SECONDS` (60s), and `last_failure()` explains why. A successful request clears that state.
+Not sent while the client is paused, but spooled (when a spool directory is configured) and replayed by the next drain: after `FAILURE_THRESHOLD` (3) consecutive transport failures it stops calling the server for `COOLDOWN_SECONDS` (60s), and `last_failure()` explains why. A successful request clears that state.
 
 #### `fetch_handoff(agent="hermes", cwd=None, workspace=None, project=None) → str | None`
 

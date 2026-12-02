@@ -504,9 +504,6 @@ class AiMemoryClient:
         cwd: str | None = None,
         timeout: float | None = None,
     ) -> None:
-        if self._is_blocked():
-            log.debug("ai-memory hook skipped for event=%s: %s", event, self._last_failure)
-            return
         params: dict[str, str] = {
             "event": event,
             "agent": "hermes",
@@ -546,6 +543,15 @@ class AiMemoryClient:
         # The full request URL, as the spool records it: the batch endpoint
         # reads the query for the event name and scope.
         request_url = self._hook_url(params)
+        if self._is_blocked():
+            # A paused client sends nothing, but the event is not dropped: it
+            # is spooled like a failed delivery and replayed by the next drain
+            # once the server answers again. Before, an event raised during the
+            # 60s cooldown - a pre-compact checkpoint, a session end - was lost
+            # without a trace.
+            log.debug("ai-memory paused; spooling event=%s: %s", event, self._last_failure)
+            self._spool_event(request_url, body)
+            return
         try:
             r = self._request(
                 "POST", "/hook", params=params, json=body, timeout=timeout or HOOK_TIMEOUT

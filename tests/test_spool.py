@@ -392,3 +392,63 @@ def test_count_attempt_survives_a_failed_rewrite(
     monkeypatch.setattr(spool.os, "fsync", full_disk)
     spool.count_attempt([good])
     assert json.loads(good.read_text())["attempts"] == 0
+
+
+# --- #27 finding 6: an event raised while the client is paused is spooled ---
+
+
+def _paused(client: AiMemoryClient) -> None:
+    client._last_failure = "ConnectError: refused"
+    client._blocked_until = time.monotonic() + 60
+
+
+def test_a_hook_raised_while_paused_is_spooled_not_dropped(tmp_path: Path) -> None:
+    """A pre-compact checkpoint during the cooldown used to vanish without a trace."""
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(202)
+
+    client = _client(handler, str(tmp_path))
+    _paused(client)
+    client.send_hook("pre-compact", "s1", {"session_id": "s1"}, workspace="w", project="p")
+
+    assert sent == []  # still no request while paused
+    files = list(spool.spool_dir(str(tmp_path)).glob("*.json"))
+    assert len(files) == 1
+    entry = json.loads(files[0].read_text())
+    assert "event=pre-compact" in entry["url"]
+    assert "ingest_key=" in entry["url"]
+    assert entry["body"] == {"session_id": "s1"}
+
+
+def test_a_paused_event_without_a_spool_is_dropped_quietly(tmp_path: Path) -> None:
+    client = AiMemoryClient(AiMemoryConfig(server_url="http://x:49374"))
+    client._transport = httpx.MockTransport(lambda request: httpx.Response(202))
+    _paused(client)
+    client.send_hook("session-end", "s1", {"session_id": "s1"})
+    assert not spool.spool_dir(str(tmp_path)).exists()
+
+
+def test_an_event_spooled_while_paused_is_drained_once_the_server_answers(
+    tmp_path: Path,
+) -> None:
+    batches: list[list[dict[str, object]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/hook/batch":
+            items = json.loads(request.content)
+            batches.append(items)
+            return httpx.Response(200, json={"accepted": len(items)})
+        return httpx.Response(202)
+
+    client = _client(handler, str(tmp_path))
+    _paused(client)
+    client.send_hook("pre-compact", "s1", {"session_id": "s1"})
+    client._blocked_until = time.monotonic() - 1  # the cooldown expires
+    client.send_hook("user-prompt-submit", "s1", {"prompt": "next"})
+
+    assert len(batches) == 1
+    assert "event=pre-compact" in str(batches[0][0]["url"])
+    assert list(spool.spool_dir(str(tmp_path)).glob("*.json")) == []
