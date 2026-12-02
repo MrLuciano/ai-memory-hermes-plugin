@@ -990,3 +990,34 @@ def test_the_default_keeps_the_live_pin() -> None:
     wiki = _FakeWiki(_page("old", pinned=True))
     _wiki_client(wiki).write_page("x", "new", workspace="w", project="p")
     assert wiki.writes[0]["pinned"] is True
+
+
+# --- S7 (#30): a token over plain http to a remote host ---
+
+
+@pytest.mark.parametrize(
+    ("url", "warned"),
+    [
+        ("http://memory.example.com:49374", True),
+        ("http://10.0.0.5:49374", True),
+        ("http://127.0.0.1:49374", False),
+        ("http://localhost:49374", False),
+        ("http://[::1]:49374", False),
+        ("https://memory.example.com", False),
+    ],
+)
+def test_a_cleartext_token_to_a_remote_host_is_warned(
+    caplog: pytest.LogCaptureFixture, url: str, warned: bool
+) -> None:
+    with caplog.at_level("WARNING"):
+        AiMemoryClient(AiMemoryConfig(server_url=url, auth_token="t0ken"))
+    messages = [r.getMessage() for r in caplog.records if "unencrypted" in r.getMessage()]
+    assert bool(messages) is warned
+    assert all("t0ken" not in m for m in messages)
+
+
+def test_no_warning_without_a_token(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level("WARNING"):
+        AiMemoryClient(AiMemoryConfig(server_url="http://memory.example.com"))
+    assert not [r for r in caplog.records if "unencrypted" in r.getMessage()]
+

@@ -149,8 +149,10 @@ def cmd_config_set(args: argparse.Namespace) -> None:
 
     if key in secrets:
         env_var = secrets[key]
+        # The value is not echoed: terminal scrollback and CI logs keep it.
+        del value
         print(f"NOT WRITTEN TO DISK: {key} is a secret — use an environment variable:")
-        print(f"  export {env_var}='{value}'")
+        print(f"  export {env_var}='<your {key}>'")
         print("Add it to your shell profile or systemd environment for persistence.")
         return
 
@@ -193,7 +195,7 @@ def cmd_update(args: argparse.Namespace) -> None:
     print("")
 
     if not plugin_dir.exists():
-        print("ERROR: plugin not installed at {plugin_dir}")
+        print(f"ERROR: plugin not installed at {plugin_dir}")
         print("Run the install script first.")
         return
 
@@ -203,7 +205,7 @@ def cmd_update(args: argparse.Namespace) -> None:
     if wrong_plugin_dir.exists():
         print("")
         print(f"  WARNING:     found {wrong_plugin_dir}")
-        print("               User-installed memory providers belong in {plugin_dir},")
+        print(f"               User-installed memory providers belong in {plugin_dir},")
         print("               not in plugins/memory/. Remove the nested path.")
 
     update_from_local = os.environ.get("UPDATE_FROM_LOCAL", "false").lower() == "true"
@@ -211,35 +213,78 @@ def cmd_update(args: argparse.Namespace) -> None:
     # Resolve source. The CLI update defaults to GitHub; UPDATE_FROM_LOCAL=true
     # is only safe for non-symlink installs (otherwise PLUGIN_DIR points to the
     # local repo itself and we would copy it onto itself).
-    plugin_src: Path
     tmp_dir: Path | None = None
-    if update_from_local and not _is_symlink_or_junction(plugin_dir):
-        plugin_src = PLUGIN_DIR
-        print(f"  Source:      {plugin_src} (local repo)")
-    else:
-        if update_from_local and _is_symlink_or_junction(plugin_dir):
-            print(
-                "  NOTE:        UPDATE_FROM_LOCAL=true ignored for "
-                "symlink/junction install; using GitHub"
-            )
-        repo_url = os.environ.get("REPO_TARBALL_URL", REPO_TARBALL_URL)
-        tmp_dir = Path(tempfile.mkdtemp())
-        tarball = tmp_dir / "repo.zip"
-        print(f"  Source:      {repo_url} (downloading...)")
-        try:
-            urllib.request.urlretrieve(repo_url, tarball)
-        except Exception as e:
-            print(f"ERROR: failed to download update: {e}")
+    try:
+        if update_from_local and not _is_symlink_or_junction(plugin_dir):
+            plugin_src = PLUGIN_DIR
+            print(f"  Source:      {plugin_src} (local repo)")
+        else:
+            if update_from_local and _is_symlink_or_junction(plugin_dir):
+                print(
+                    "  NOTE:        UPDATE_FROM_LOCAL=true ignored for "
+                    "symlink/junction install; using GitHub"
+                )
+            tmp_dir = Path(tempfile.mkdtemp())
+            downloaded = _download_plugin_source(tmp_dir)
+            if downloaded is None:
+                return
+            plugin_src = downloaded
+        backup_dir = _install_update(plugin_src, plugin_dir, config_file, backup_root)
+    finally:
+        # The download is removed on every path out, a failed one included.
+        if tmp_dir:
             shutil.rmtree(tmp_dir, ignore_errors=True)
-            return
-        with zipfile.ZipFile(tarball, "r") as zf:
-            zf.extractall(tmp_dir)
-        plugin_src = tmp_dir / "ai-memory-hermes-plugin-main" / "plugins" / "memory" / "ai-memory"
-        if not (plugin_src / "__init__.py").exists():
-            print(f"ERROR: downloaded plugin source not found at {plugin_src}")
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-            return
+            print("  Cleanup:     removed temporary download")
 
+    # List backups
+    print("")
+    print("  Backups:")
+    if backup_root.exists():
+        backups = sorted(backup_root.glob("ai-memory.bak.*"))
+        for backup in backups:
+            print(f"    - {backup}")
+
+    # Verify update
+    if not (plugin_dir / "__init__.py").exists():
+        print("")
+        print(f"ERROR: update verification failed — {plugin_dir}/__init__.py is missing.")
+        print(f"             Restore from backup: {backup_dir}")
+        return
+
+    print("")
+    print("==> Done. Restart Hermes for the update to take effect.")
+
+
+def _download_plugin_source(tmp_dir: Path) -> Path | None:
+    """Download and unpack the plugin into *tmp_dir*; ``None`` on any failure."""
+    repo_url = os.environ.get("REPO_TARBALL_URL", REPO_TARBALL_URL)
+    archive = tmp_dir / "repo.zip"
+    print(f"  Source:      {repo_url} (downloading...)")
+    try:
+        urllib.request.urlretrieve(repo_url, archive)
+    except Exception as e:
+        print(f"ERROR: failed to download update: {e}")
+        return None
+    try:
+        with zipfile.ZipFile(archive, "r") as zf:
+            zf.extractall(tmp_dir)
+    except (zipfile.BadZipFile, OSError) as e:
+        print(f"ERROR: the downloaded update is not a valid zip archive: {e}")
+        return None
+    plugin_src = tmp_dir / "ai-memory-hermes-plugin-main" / "plugins" / "memory" / "ai-memory"
+    if not (plugin_src / "__init__.py").exists():
+        print(f"ERROR: downloaded plugin source not found at {plugin_src}")
+        return None
+    return plugin_src
+
+
+def _install_update(
+    plugin_src: Path, plugin_dir: Path, config_file: Path, backup_root: Path
+) -> Path:
+    """Back up the current install, copy *plugin_src* over it, keep the config.
+
+    Returns the backup directory.
+    """
     print(f"  Target:      {plugin_dir}")
 
     # Backup current install outside plugins/ so Hermes does not discover it
@@ -279,34 +324,12 @@ def cmd_update(args: argparse.Namespace) -> None:
     else:
         default_config = {
             "server_url": "http://127.0.0.1:49374",
-            "search_scope": "global",
+            "search_scope": "project",
         }
         config_body = ",\n".join(f'  "{k}": "{v}"' for k, v in default_config.items())
         config_file.write_text("{\n" + config_body + "\n}\n")
         print(f"  Config:      {config_file} (created)")
-
-    # Cleanup temp download
-    if tmp_dir:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-        print("  Cleanup:     removed temporary download")
-
-    # List backups
-    print("")
-    print("  Backups:")
-    if backup_root.exists():
-        backups = sorted(backup_root.glob("ai-memory.bak.*"))
-        for backup in backups:
-            print(f"    - {backup}")
-
-    # Verify update
-    if not (plugin_dir / "__init__.py").exists():
-        print("")
-        print(f"ERROR: update verification failed — {plugin_dir}/__init__.py is missing.")
-        print(f"             Restore from backup: {backup_dir}")
-        return
-
-    print("")
-    print("==> Done. Restart Hermes for the update to take effect.")
+    return backup_dir
 
 
 def _is_symlink_or_junction(path: Path) -> bool:

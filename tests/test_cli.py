@@ -134,6 +134,8 @@ def test_cmd_config_set_rejects_secrets(capsys: pytest.CaptureFixture[str], tmp_
     captured = capsys.readouterr()
     assert "NOT WRITTEN TO DISK" in captured.out
     assert "AI_MEMORY_AUTH_TOKEN" in captured.out
+    # The token itself is never echoed: scrollback and CI logs keep it.
+    assert "secret123" not in captured.out
     # Ensure nothing was written to disk
     assert not (tmp_path / "ai-memory.json").exists()
 
@@ -316,7 +318,8 @@ def test_cmd_update_creates_default_config(
     assert config_file.exists()
     config = json.loads(config_file.read_text())
     assert config["server_url"] == "http://127.0.0.1:49374"
-    assert config["search_scope"] == "global"
+    # The same default the install scripts write.
+    assert config["search_scope"] == "project"
     assert "workspace" not in config
     assert "project" not in config
 
@@ -723,3 +726,56 @@ def test_is_symlink_or_junction_survives_a_failing_windows_probe(
     monkeypatch.setattr(cli.sys, "platform", "win32")
     # ctypes.windll does not exist off Windows, so the probe raises and is caught.
     assert cli._is_symlink_or_junction(tmp_path) is False
+
+
+# --- Q8 (#30): update messages and cleanup ---
+
+
+def test_cmd_update_names_the_missing_plugin_dir(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    from cli import cmd_update
+
+    cmd_update(argparse.Namespace(hermes_home=str(tmp_path)))
+    out = capsys.readouterr().out
+    assert str(tmp_path / "plugins" / "ai-memory") in out
+    assert "{plugin_dir}" not in out
+
+
+def test_cmd_update_names_the_plugin_dir_in_the_nested_warning(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    from cli import cmd_update
+
+    plugin_dir = tmp_path / "plugins" / "ai-memory"
+    plugin_dir.mkdir(parents=True)
+    (tmp_path / "plugins" / "memory" / "ai-memory").mkdir(parents=True)
+    with patch("cli.urllib.request.urlretrieve", side_effect=OSError("offline")):
+        cmd_update(argparse.Namespace(hermes_home=str(tmp_path)))
+    out = capsys.readouterr().out
+    assert "{plugin_dir}" not in out
+    assert f"belong in {plugin_dir}" in out
+
+
+def test_cmd_update_reports_a_bad_zip_and_cleans_up(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli import cmd_update
+
+    plugin_dir = tmp_path / "plugins" / "ai-memory"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "__init__.py").write_text("# old")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr("cli.tempfile.mkdtemp", lambda: str(scratch))
+
+    def fake_urlretrieve(url: str, dest: str) -> None:
+        Path(dest).write_bytes(b"not a zip")
+
+    with patch("cli.urllib.request.urlretrieve", side_effect=fake_urlretrieve):
+        cmd_update(argparse.Namespace(hermes_home=str(tmp_path)))
+    out = capsys.readouterr().out
+    assert "not a valid zip" in out
+    assert not scratch.exists()
+    assert (plugin_dir / "__init__.py").read_text() == "# old"
+

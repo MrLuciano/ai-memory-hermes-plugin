@@ -167,6 +167,26 @@ def normalise_page_path(path: str, *, ensure_md: bool = True) -> str:
     return text
 
 
+def _cleartext_remote(base_url: str) -> bool:
+    """Whether *base_url* is plain ``http://`` to a host that is not loopback."""
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(base_url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    if parts.scheme.lower() != "http" or not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return True  # a DNS name other than localhost
+
+
 class AiMemoryClient:
     def __init__(self, config: AiMemoryConfig) -> None:
         self.config = config
@@ -175,6 +195,13 @@ class AiMemoryClient:
         token = config.auth_token or config.api_key
         if token:
             headers["Authorization"] = f"Bearer {token}"
+            if _cleartext_remote(self._base):
+                log.warning(
+                    "ai-memory: an auth token is configured but %s is plain http to "
+                    "a host that is not loopback; the token travels unencrypted. "
+                    "Use https, or a loopback address.",
+                    self._base,
+                )
         self._transport: Any = None
         self._client = httpx.Client(headers=headers)
         self._consecutive_failures = 0

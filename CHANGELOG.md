@@ -9,6 +9,8 @@
 - `ai_memory_write` refuses paths under `_rules/` and `hermes-memory/` unless the new `allow_protected_writes` setting (env `AI_MEMORY_ALLOW_PROTECTED_WRITES`) is on. Text the model was merely shown could otherwise plant a standing rule. The refusal is a tool result with `retry: false` and `unavailable: false`. The native-memory mirror is not affected.
 - A cloned repository's `.ai-memory.toml` chooses which ai-memory project the session reads and writes, as it does for upstream's own hook clients. That behaviour is unchanged, but when the marker names a project unrelated to the one the checkout's git remote derives, the plugin now logs a warning at startup. `hermes ai-memory status` prints it, and `scope_diagnostics()` reports `marker_project_mismatch` and `remote_project`. A marker matching the remote's project or repository name, or a checkout without a remote, is not flagged.
 - Spooled hook events hold the user's prompt text, but the spool directory and its files were created with the umask's permissions (typically 0755/0644), readable by other users on a shared host. The directory is now 0700 (an existing one is tightened) and each file is created 0600.
+- `hermes ai-memory config-set auth_token <value>` printed the token back in its `export` hint, where terminal scrollback and CI logs keep it. It now prints a placeholder.
+- The client now logs a warning when an auth token is configured and the server URL is plain `http://` to a host that is not loopback, since the token then travels unencrypted. The token itself is never logged.
 
 ### Fixed (security and quality review, #30)
 
@@ -20,6 +22,7 @@
 - A slow background recall could be injected two turns late: when `prefetch` had already fallen back to a synchronous search, the late worker still stored its hits and the next turn consumed them. Each queued recall now carries a ticket, and a worker whose ticket a later `prefetch` already moved past discards its result.
 - Client lifecycle. `initialize()` replaced the HTTP client without ever closing the old one, so every session leaked a connection pool; replaced clients are now closed at `shutdown()`, after the background workers are joined. A client passed to the constructor was silently replaced by `initialize()`; it is now kept (and left to its owner to close). A provider initialized again after `shutdown()` ran all its background work inline; `initialize()` now resets that. New `AiMemoryClient.close()`.
 - Tool results. An unknown tool name raised `ValueError`; it now returns the usual failure result. `ai_memory_status` now includes `ok: true`. A write the server answered without confirming a page is a failure result (`retry: true`), not the raw server reply. A non-string `body` is refused before any request instead of failing as a generic error.
+- `hermes ai-memory update` created a fresh config with `"search_scope": "global"`, while every install script writes `"project"`; it now writes `"project"` too. Two of its messages printed a literal `{plugin_dir}`. A corrupt download crashed it with `BadZipFile` and left the temporary directory behind; it now reports the problem, and the download is removed on every path out.
 
 ## [0.3.0] — 2026-12-02
 
