@@ -7,11 +7,13 @@
 # Options:
 #   -DryRun     Show what would be done without making changes
 #   -Yes        Skip confirmation prompts
+#   -ServerUrl  Server URL written to a new config (default: AI_MEMORY_SERVER_URL,
+#               else http://127.0.0.1:49374)
 #
 # Env vars:
 #   FORCE=true            Skip confirmation prompts (same as -Yes)
 #   HERMES_HOME           Hermes profile directory (default: %USERPROFILE%\.hermes)
-#   AI_MEMORY_SERVER_URL  Server URL for config (default: http://127.0.0.1:49374)
+#   AI_MEMORY_SERVER_URL  Default for -ServerUrl (default: http://127.0.0.1:49374)
 #   AI_MEMORY_PLUGIN_REF  Release tag to install (same as -Ref)
 #   REPO_TARBALL_URL      Override the download URL (https only; needs REPO_SHA256)
 #   REPO_SHA256           Expected sha256 of the REPO_TARBALL_URL archive
@@ -20,7 +22,7 @@
 #   -Ref TAG              Install release TAG (default: the latest release)
 #   -InsecureSkipVerify   Allow REPO_TARBALL_URL without REPO_SHA256
 param(
-    [string]$ServerUrl = "http://127.0.0.1:49374",
+    [string]$ServerUrl = $(if ($env:AI_MEMORY_SERVER_URL) { $env:AI_MEMORY_SERVER_URL } else { "http://127.0.0.1:49374" }),
     [switch]$DryRun,
     [switch]$Yes,
     [string]$Ref = "",
