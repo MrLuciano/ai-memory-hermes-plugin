@@ -45,6 +45,23 @@ Background workers prefer Hermes' `spawn_context_thread` and fall back to a daem
 
 **No dynamic folder-scope switching is supported in an existing session.** Hermes may update its live agent cwd, but the initialized memory provider is not re-initialized. Start a new session/provider initialized with the target folder; an ID-only `/new` or `/reset` on the same provider is not sufficient. The plugin never substitutes `os.getcwd()`. See the [Hermes memory-provider contract](https://hermes-agent.nousresearch.com/docs/developer-guide/memory-provider-plugin).
 
+## Native memory mirroring
+
+`on_memory_write` mirrors Hermes' built-in native memory stores into the wiki: `MEMORY.md` (the project's) and `USER.md` (the cross-project user profile). `mirror_native_memory` selects which are mirrored:
+
+| Value | Mirrored |
+|---|---|
+| `both` (default) | `MEMORY.md` and `USER.md` |
+| `memory` | `MEMORY.md` only |
+| `user` | `USER.md` only |
+| `none` | nothing |
+
+`USER.md` holds personal, cross-project memory. Mirroring it into whichever project is active puts personal notes into a project wiki that may be shared with a team or a client, and duplicates the entry across every project Hermes was in when it changed. Use `memory` or `none` to keep personal notes out of project wikis.
+
+```bash
+hermes ai-memory config-set mirror_native_memory memory
+```
+
 ## Requirements
 
 - Python 3.10+

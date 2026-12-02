@@ -21,6 +21,7 @@ _ENV_MAP: dict[str, str] = {
     "AI_MEMORY_WORKSPACE": "workspace",
     "AI_MEMORY_PROJECT": "project",
     "AI_MEMORY_SEARCH_SCOPE": "search_scope",
+    "AI_MEMORY_MIRROR_NATIVE_MEMORY": "mirror_native_memory",
 }
 
 # Scope keys ``.ai-memory.toml`` may pin, in the server's own order.
@@ -40,14 +41,23 @@ class AiMemoryConfig:
     # written into ai-memory.json by the installers and the setup wizard, so
     # they opt into the narrower recall explicitly. See _read_overrides().
     search_scope: str = "global"
+    # Which native memory stores are mirrored into the wiki: "both" (default),
+    # "memory", "user" or "none". See provider.on_memory_write.
+    mirror_native_memory: str = "both"
 
     def __post_init__(self) -> None:
         _validate_search_scope(self.search_scope)
+        _validate_mirror_native_memory(self.mirror_native_memory)
 
 
 def _validate_search_scope(value: Any) -> None:
     if value not in ("global", "project"):
         raise ValueError("search_scope must be global or project")
+
+
+def _validate_mirror_native_memory(value: Any) -> None:
+    if value not in ("both", "memory", "user", "none"):
+        raise ValueError("mirror_native_memory must be both, memory, user or none")
 
 
 def _validate_scope_origin(values: dict[str, Any]) -> None:
@@ -87,6 +97,14 @@ def get_config_schema() -> list[dict[str, Any]]:
             "required": False,
         },
         {
+            "key": "mirror_native_memory",
+            "description": "Which native memory stores to mirror into the wiki",
+            "default": "both",
+            "choices": ["both", "memory", "user", "none"],
+            "required": False,
+            "env_var": "AI_MEMORY_MIRROR_NATIVE_MEMORY",
+        },
+        {
             "key": "workspace",
             "description": "Workspace override (blank uses the directory marker)",
             "default": "",
@@ -116,6 +134,8 @@ def save_config(values: dict[str, Any], hermes_home: str) -> list[str]:
     """Save non-secret config values to disk. Returns list of skipped secret keys."""
     if "search_scope" in values:
         _validate_search_scope(values["search_scope"])
+    if "mirror_native_memory" in values:
+        _validate_mirror_native_memory(values["mirror_native_memory"])
     _validate_scope_origin(values)
     secrets = _secret_keys()
     skipped: list[str] = []

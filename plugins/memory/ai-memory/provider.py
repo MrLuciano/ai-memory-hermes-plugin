@@ -715,21 +715,57 @@ class AiMemoryProvider(MemoryProvider):
     _MIRRORED_ACTIONS = ("add", "replace", "write", "append")
     _REPLACED_HEADING = "## Substituído"
 
+    def _mirrors_target(self, target: str) -> bool:
+        """Whether this native store is mirrored, per ``mirror_native_memory``.
+
+        The mode is read from the live config so a change takes effect without
+        rebuilding the provider. An unrecognised target is not mirrored: it is
+        not a store this plugin knows how to place, and guessing would put the
+        content somewhere arbitrary.
+        """
+        mode = self._config.mirror_native_memory
+        if mode == "none":
+            return False
+        store = (target or "").strip().lower()
+        if store == "user":
+            return mode in ("both", "user")
+        if store == "memory":
+            return mode in ("both", "memory")
+        # An unknown target: do not mirror it.
+        return False
+
     def on_memory_write(
         self, action: str, target: str, content: str, metadata: dict[str, Any] | None = None
     ) -> None:
-        """Mirror a built-in `MEMORY.md` / `USER.md` write into the wiki.
+        """Mirror a built-in native memory write into the wiki.
+
+        ``target`` is Hermes' store name: ``"memory"`` for the project's
+        MEMORY.md, ``"user"`` for the cross-project USER.md profile.
 
         ``remove`` is the native store deleting an entry it owns: the mirror
         keeps the page history instead of writing a tombstone, so it is
         skipped. A ``replace`` carries the superseded entry in
         ``metadata["previous_content"]``, which is kept in the mirrored page so
         the replacement does not silently drop it.
+
+        ``mirror_native_memory`` selects which stores are mirrored:
+
+        - ``both`` (default): MEMORY.md and USER.md.
+        - ``memory``: only the project's MEMORY.md.
+        - ``user``: only the cross-project USER.md profile.
+        - ``none``: nothing is mirrored.
+
+        The default stays ``both`` for backwards compatibility. ``user`` is
+        the sensitive one: USER.md holds personal, cross-project memory, and
+        mirroring it into whichever project is active puts personal notes
+        into a project wiki that may be shared with a team or a client.
         """
         context = self._snapshot()
         if not self._has_write_scope(context):
             return
         if action not in self._MIRRORED_ACTIONS:
+            return
+        if not self._mirrors_target(target):
             return
 
         meta = metadata or {}
