@@ -14,6 +14,7 @@ from typing import Any
 # way the plugin's modules stay out of the top-level namespace, so they cannot
 # shadow a host module of the same name. See __init__.py for the rationale.
 try:
+    from . import spool as hook_spool
     from .client import SESSION_END_TIMEOUT, AiMemoryClient
     from .config import (
         AiMemoryConfig,
@@ -25,6 +26,7 @@ try:
         validated_directory,
     )
 except ImportError:  # pragma: no cover - exercised by the standalone path
+    import spool as hook_spool  # type: ignore[no-redef]
     from client import SESSION_END_TIMEOUT, AiMemoryClient  # type: ignore[no-redef]
     from config import (  # type: ignore[no-redef]
         AiMemoryConfig,
@@ -243,6 +245,7 @@ class AiMemoryProvider(MemoryProvider):
             self._warn_if_scope_moved(diagnostics)
 
             self._client = AiMemoryClient(self._config)
+            self._configure_spool(self._client)
             context = self._snapshot()
 
         # One handoff fetch per session, never polled. Loopback server plus
@@ -262,6 +265,50 @@ class AiMemoryProvider(MemoryProvider):
                     self._handoff_context = handoff
         except Exception:
             log.warning("ai-memory handoff fetch failed", exc_info=True)
+
+    def _drain_spool(self, context: Any) -> None:
+        """Deliver spooled hook events in the background.
+
+        A drain is a network call, so it never runs on the caller's thread:
+        ``on_session_end`` is called inline by Hermes and must not block.
+        """
+        client = getattr(context, "client", None)
+        drain = getattr(client, "drain_spool", None)
+        if not callable(drain):
+            return
+        try:
+            pending = hook_spool.spool_health(
+                hook_spool.spool_dir(self._hermes_home)
+            ).get("pending", 0)
+        except Exception:
+            pending = 0
+        if not pending:
+            return
+
+        def _do() -> None:
+            try:
+                drain()
+            except Exception:
+                log.warning("ai-memory: the hook spool drain failed", exc_info=True)
+
+        self._spawn_worker(_do, name="ai-memory-hook-drain")
+
+    def _configure_spool(self, client: Any) -> None:
+        """Point the client at the spool directory for this Hermes profile.
+
+        The spool lives beside the plugin's own config, in the profile
+        directory, so it is removed with the profile and is not scanned by
+        anything else. When no profile directory is known the spool stays
+        disabled: an undeliverable event is then dropped rather than written
+        to an unpredictable place.
+        """
+        if not self._hermes_home:
+            return
+        directory = hook_spool.spool_dir(self._hermes_home)
+        try:
+            client._spool_dir = directory
+        except Exception:
+            log.debug("ai-memory: could not configure the hook spool", exc_info=True)
 
     def _resolve_cwd(self, kwargs: dict[str, Any]) -> tuple[str, str]:
         """The session working directory and where it came from.
@@ -681,6 +728,10 @@ class AiMemoryProvider(MemoryProvider):
 
     def on_session_end(self, messages: list[dict[str, Any]], **kwargs: Any) -> None:
         context = self._snapshot()
+        # Drain any spooled events at the session boundary, the way upstream's
+        # own hook client drains its spool. This runs even when the scope is
+        # unknown: a spooled event carries the scope it was captured with.
+        self._drain_spool(context)
         if not self._has_write_scope(context):
             return
         sid, ws, proj, cwd = (

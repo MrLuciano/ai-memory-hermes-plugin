@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -10,8 +11,10 @@ import httpx
 # names when loaded standalone. Neither path puts the plugin directory on
 # sys.path, so these modules cannot shadow a host module of the same name.
 try:
+    from . import spool as hook_spool
     from .config import AiMemoryConfig, marker_briefing
 except ImportError:  # pragma: no cover - exercised by the standalone path
+    import spool as hook_spool  # type: ignore[no-redef]
     from config import AiMemoryConfig, marker_briefing  # type: ignore[no-redef]
 
 log = logging.getLogger("ai-memory")
@@ -23,6 +26,8 @@ log = logging.getLogger("ai-memory")
 # not share this budget; it keeps the longer SESSION_END_TIMEOUT below.
 SEARCH_TIMEOUT = 5.0
 HOOK_TIMEOUT = 0.5
+# A batch drain is a background delivery, not a turn-critical call.
+DRAIN_TIMEOUT = 10.0
 WRITE_TIMEOUT = 10.0
 # Handoff is fetched once, synchronously, on session start against a
 # loopback server. Keep it short so a stalled server cannot delay startup.
@@ -50,6 +55,10 @@ class AiMemoryClient:
         self._consecutive_failures = 0
         self._blocked_until = 0.0
         self._last_failure = ""
+        # Where undeliverable hook events are spooled. None disables the
+        # spool; the provider sets it from the Hermes profile directory.
+        self._spool_dir: Path | None = None
+        self._draining = False
 
     def last_failure(self) -> str:
         """Transport failure pausing this client, or ``""`` while it is healthy."""
@@ -219,6 +228,9 @@ class AiMemoryClient:
         body: dict[str, Any] = {}
         if payload:
             body = payload
+        # The full request URL, as the spool records it: the batch endpoint
+        # reads the query for the event name and scope.
+        request_url = self._hook_url(params)
         try:
             r = self._request(
                 "POST", "/hook", params=params, json=body, timeout=timeout or HOOK_TIMEOUT
@@ -230,6 +242,89 @@ class AiMemoryClient:
             r.raise_for_status()
         except Exception:
             log.warning("ai-memory hook failed for event=%s", event, exc_info=True)
+            # ai-memory answers 202 BEFORE it persists, so an event that
+            # fails here may or may not have been stored. Spool it and let
+            # the drain reconcile: the batch endpoint reports a per-item
+            # outcome, and a replayed event is recognised as such.
+            self._spool_event(request_url, body)
+            return
+        # The server is reachable again: deliver whatever was spooled.
+        self.drain_spool()
+
+    def _hook_url(self, params: dict[str, str]) -> str:
+        """The absolute hook URL for a set of query parameters."""
+        query = "&".join(f"{key}={value}" for key, value in params.items() if value)
+        return f"{self._base}/hook?{query}"
+
+    def _spool_event(self, url: str, body: dict[str, Any]) -> None:
+        """Record an undeliverable event on disk for a later drain."""
+        if self._spool_dir is None:
+            return
+        if hook_spool.enqueue(self._spool_dir, url, body):
+            log.info("ai-memory: spooled a hook event for later delivery")
+
+    def drain_spool(self) -> int:
+        """Deliver spooled events through ``POST /hook/batch``.
+
+        The batch endpoint processes the events inline and answers with a
+        per-item outcome, so an event the server discarded is distinguished
+        from one it stored. Returns the number of events the server
+        acknowledged.
+
+        A transport failure charges no attempt: the events stay spooled and
+        the next drain tries again. Only an item the server actually
+        refused counts against the attempt budget.
+        """
+        if self._spool_dir is None or self._draining:
+            return 0
+        items, paths = hook_spool.build_batch(self._spool_dir)
+        if not items:
+            return 0
+        self._draining = True
+        try:
+            r = self._request(
+                "POST", "/hook/batch", json=items, timeout=DRAIN_TIMEOUT
+            )
+            r.raise_for_status()
+        except Exception:
+            log.warning("ai-memory: could not drain the hook spool", exc_info=True)
+            return 0
+        finally:
+            self._draining = False
+        try:
+            ack = r.json()
+        except ValueError:
+            log.warning("ai-memory: the hook batch drain returned no JSON")
+            return 0
+        accepted = self._acknowledged_indices(ack, len(items))
+        # Only the acknowledged prefix is removed; anything past it stays
+        # spooled for the next drain.
+        delivered = [paths[i] for i in sorted(accepted) if i < len(paths)]
+        hook_spool.acknowledge(delivered)
+        refused = [paths[i] for i in range(len(paths)) if i not in accepted]
+        hook_spool.count_attempt(refused)
+        if delivered:
+            log.info(
+                "ai-memory: delivered %d spooled hook event(s)", len(delivered)
+            )
+        return len(delivered)
+
+    @staticmethod
+    def _acknowledged_indices(ack: Any, total: int) -> set[int]:
+        """Which batch items the server acknowledged.
+
+        A newer server reports ``accepted_indices`` so a non-contiguous skip
+        (a per-source rate limit) is not charged against the wrong event. An
+        older one reports only ``accepted``, the contiguous leading prefix.
+        """
+        if isinstance(ack, dict):
+            indices = ack.get("accepted_indices")
+            if isinstance(indices, list):
+                return {i for i in indices if isinstance(i, int) and 0 <= i < total}
+            accepted = ack.get("accepted")
+            if isinstance(accepted, int):
+                return set(range(max(0, min(accepted, total))))
+        return set()
 
     def fetch_handoff(
         self,
