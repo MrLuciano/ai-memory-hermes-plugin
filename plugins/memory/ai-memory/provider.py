@@ -3,30 +3,38 @@ from __future__ import annotations
 import json
 import logging
 import os
-import sys
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import Any
 
-# Ensure sibling modules are findable when this file is loaded standalone
-# (Hermes pre-loads submodules before executing __init__.py).
-_PLUGIN_DIR = str(Path(__file__).resolve().parent)
-if _PLUGIN_DIR not in sys.path:
-    sys.path.insert(0, _PLUGIN_DIR)
-
-from client import SESSION_END_TIMEOUT, AiMemoryClient  # noqa: E402
-from config import (  # noqa: E402
-    AiMemoryConfig,
-    explicit_scope_keys,
-    get_config_schema,
-    load_config,
-    resolve_scope,
-    save_config,
-    validated_directory,
-)
+# Import siblings relatively when Hermes loads this plugin as a package, and
+# fall back to the absolute sibling names when it is loaded standalone. Either
+# way the plugin's modules stay out of the top-level namespace, so they cannot
+# shadow a host module of the same name. See __init__.py for the rationale.
+try:
+    from .client import SESSION_END_TIMEOUT, AiMemoryClient
+    from .config import (
+        AiMemoryConfig,
+        explicit_scope_keys,
+        get_config_schema,
+        load_config,
+        resolve_scope,
+        save_config,
+        validated_directory,
+    )
+except ImportError:  # pragma: no cover - exercised by the standalone path
+    from client import SESSION_END_TIMEOUT, AiMemoryClient  # type: ignore[no-redef]
+    from config import (  # type: ignore[no-redef]
+        AiMemoryConfig,
+        explicit_scope_keys,
+        get_config_schema,
+        load_config,
+        resolve_scope,
+        save_config,
+        validated_directory,
+    )
 
 try:
     from agent.memory_provider import MemoryProvider, RecallStatus  # type: ignore[import-untyped]

@@ -6,6 +6,7 @@
 
 ### Fixed
 
+- The plugin no longer puts its own directory on `sys.path`, and its modules are no longer importable as bare top-level names. Sibling imports are relative when Hermes loads the plugin as a package, with an absolute fallback for standalone use. A plugin directory at the front of `sys.path` made a bare `cli` import resolve to the plugin's `cli.py` instead of Hermes' own top-level `cli` module, whose lazy imports (`from cli import save_config_value`) then failed. `config`, `client` and `provider` are equally generic names and could collide the same way.
 - The plugin warns at startup when a session resolves a derived project, naming the project now in use and the `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT` pins that keep the previous location. It fires only where it matters: a derived project that is actually being written to. A pinned project, or an unmarked directory that stays read-only, produces no warning. This makes the 0.2.0 scope migration visible in the session that it affects, instead of surfacing later as missing recall.
 
 ## [0.2.0] — 2026-12-02

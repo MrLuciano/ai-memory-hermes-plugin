@@ -1,18 +1,24 @@
 from __future__ import annotations
 
 import os
-import sys
-from pathlib import Path
 
-_init_dir = str(Path(__file__).resolve().parent)
-if _init_dir not in sys.path:
-    sys.path.insert(0, _init_dir)
-
-# Hermes loads __init__.py as a standalone module (not a package), so
-# relative imports (from .foo import Bar) fail. Bare imports + sys.path
-# ensure sibling modules are found regardless of how the plugin is loaded.
-from config import load_config  # noqa: E402
-from provider import AiMemoryProvider  # noqa: E402
+# Import siblings relatively when Hermes loads this plugin as a package
+# (it registers the package shell and the siblings as module_name.<stem>,
+# so `from .config import ...` resolves). Relative imports keep the plugin's
+# modules out of the top-level namespace: a bare `cli` on sys.path would
+# otherwise shadow Hermes' own top-level `cli` module, whose lazy imports
+# (`from cli import save_config_value`) then fail.
+#
+# When the plugin is loaded STANDALONE - a bare checkout, the test suite, or a
+# direct `python -c "import provider"` - there is no package, so relative
+# imports raise ImportError. Fall back to the absolute sibling names then.
+# That fallback does NOT touch sys.path, so it cannot shadow anything.
+try:
+    from .config import load_config
+    from .provider import AiMemoryProvider
+except ImportError:  # pragma: no cover - exercised by the standalone path
+    from config import load_config  # type: ignore[no-redef]
+    from provider import AiMemoryProvider  # type: ignore[no-redef]
 
 __all__ = ["register"]
 

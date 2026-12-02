@@ -199,3 +199,78 @@ def test_register_falls_back_to_env_home_when_hermes_is_absent(
     register(ctx)
     provider = ctx.register_memory_provider.call_args.args[0]
     assert provider._config.server_url == "http://env-home:49374"
+
+
+def test_plugin_source_never_inserts_its_directory_on_sys_path() -> None:
+    """The plugin must not manipulate sys.path (issue #8).
+
+    Hermes has its own top-level ``cli`` module whose lazy imports
+    (``from cli import save_config_value``) run inside the Hermes process. If
+    the plugin's directory were first on sys.path, a bare ``cli`` import would
+    resolve to the plugin's ``cli.py`` instead and those imports would fail.
+
+    Asserted on the source, not on sys.path state: the test suite itself puts
+    the plugin directory on sys.path (see conftest.py), so a runtime check
+    cannot tell who added it.
+    """
+    plugin_dir = PLUGIN_YAML.parent
+    offenders = []
+    for source in sorted(plugin_dir.glob("*.py")):
+        for number, line in enumerate(
+            source.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            stripped = line.strip()
+            if stripped.startswith("#"):
+                continue
+            if "sys.path.insert" in stripped or "sys.path.append" in stripped:
+                offenders.append(f"{source.name}:{number}: {stripped}")
+    assert not offenders, "plugin manipulates sys.path:\n" + "\n".join(offenders)
+
+
+def test_plugin_modules_do_not_shadow_a_host_module_named_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``cli`` must not shadow a host module of the same name.
+
+    The plugin's modules are named ``config``, ``client``, ``provider`` and
+    ``cli`` - all generic enough to collide with anything else on the path.
+    Loaded as a package (the way Hermes loads it), a bare ``cli`` import must
+    still find the host's module.
+    """
+    import importlib
+    import importlib.util
+
+    plugin_dir = PLUGIN_YAML.parent
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "cli.py").write_text("def save_config_value():\n    return 'host'\n")
+    monkeypatch.syspath_prepend(str(host))
+
+    # Load our cli.py the way Hermes does: as <package>.cli.
+    pkg_name = "_hermes_user_memory_test.ai_memory"
+    ns = types.ModuleType("_hermes_user_memory_test")
+    ns.__path__ = []
+    pkg = types.ModuleType(pkg_name)
+    pkg.__path__ = [str(plugin_dir)]
+    pkg.__package__ = pkg_name
+    monkeypatch.setitem(sys.modules, "_hermes_user_memory_test", ns)
+    monkeypatch.setitem(sys.modules, pkg_name, pkg)
+
+    mod_name = f"{pkg_name}.cli"
+    spec = importlib.util.spec_from_file_location(mod_name, str(plugin_dir / "cli.py"))
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, mod_name, module)
+    spec.loader.exec_module(module)
+    assert callable(getattr(module, "register_cli", None))
+
+    # The host's own `cli` must still be what a bare import finds. The plugin
+    # directory is deliberately NOT on sys.path here (the suite adds it in
+    # conftest.py, which is why the source-level test above carries the
+    # regression signal) - so this asserts the package load itself did not
+    # introduce a top-level `cli`.
+    monkeypatch.delitem(sys.modules, "cli", raising=False)
+    import cli
+
+    assert getattr(cli, "__file__", "") != str(plugin_dir / "cli.py")
+    assert hasattr(cli, "save_config_value")
