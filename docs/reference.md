@@ -109,15 +109,35 @@ Scope is all-or-nothing: the pair is sent only when both are non-empty, and a lo
 
 Hits upstream are `PageHit { id, path, title, snippet, rank }`; global hits additionally carry `workspace` and `project`. The relevance field is **`rank`** — there is no `score`.
 
+#### `normalise_page_path(path) → str`
+
+The canonical wiki path: `\` becomes `/`, leading `./` and `/` and repeated `//` are removed, `.` segments are dropped, and `.md` is appended when missing. Raises `ValueError` for `..`, an empty path or a Windows drive prefix. ai-memory keys a page by its literal path, so `x` and `x.md` would otherwise be two live pages.
+
+#### `read_page(path, workspace, project) → dict | None`
+
+**HTTP:** `GET /admin/read-page?workspace=<ws>&project=<proj>&path=<path>`  
+**Timeout:** 2s (`READ_TIMEOUT`)  
+**Raises:** `httpx.HTTPStatusError` on non-2xx other than 404
+
+Returns `{ path, workspace, project, title, body, frontmatter, served_from?, expired? }`, or `None` for a missing page or an unknown project (both 404). There is no `page_id`.
+
 #### `write_page(path, body, tags=None, tier=None, pinned=False, workspace="", project="") → dict`
 
-**HTTP:** `POST /admin/write-page`  
-**Timeout:** 10s  
-**Raises:** `ValueError` locally when `workspace` or `project` is empty; `httpx.HTTPStatusError` on non-2xx
+**HTTP:** `GET /admin/read-page`, then `POST /admin/write-page`  
+**Timeout:** 2s for the read, 10s for the write  
+**Raises:** `ValueError` locally when `workspace` or `project` is empty or the path cannot be made canonical; `httpx.HTTPStatusError` on non-2xx; `httpx.TimeoutException` when the write times out twice
 
 Both scope fields are required by the server. The plugin fails locally with a clear error rather than sending an incomplete body the server would reject with 422.
 
-Returns `{ "page_id": "...", "path": "...", "checkpoint"?: ..., "manifest_warning"?: ... }`. There is no `ok` field; `page_id` is authoritative.
+The path is normalised first. The live page is then read, so that:
+
+- **a pin survives**. ai-memory removes a pin that a write does not resend, so `pinned` is sent when the live page is pinned or the body's own frontmatter declares `pinned: true`;
+- **a write that would change nothing is skipped**: same body, tags, tier and pin as the live page. A tags-only or tier-only change is still written;
+- **the result says what it replaced**: `existed` and `previous_chars`. `existed` is omitted when the read failed, which never blocks the write.
+
+On a write timeout the page is read back: if the body landed, the result carries `recovered_after_timeout: true`; otherwise the full payload is resent once (harmless if it did land, since ai-memory skips an identical version).
+
+Returns the server's `{ "page_id": "...", "path": "...", "checkpoint"?: ..., "manifest_warning"?: ... }` plus `existed` / `previous_chars`, or `{ "ok": true, "path", "unchanged": true, ... }` when nothing was sent. The server's response has no `ok` field; `page_id` is authoritative.
 
 #### `status() → dict`
 
@@ -129,7 +149,7 @@ Returns the server's status report. The lifetime counters are nested under `coun
 #### `send_hook(event, session_id, payload=None, workspace=None, project=None, cwd=None, timeout=None) → None`
 
 **HTTP:** `POST /hook?event=<event>&session_id=<sid>&workspace=<ws>&project=<proj>&cwd=<cwd>`  
-**Timeout:** `timeout` when given, else `HOOK_TIMEOUT` (0.5s); the provider passes `SESSION_END_TIMEOUT` (10s) for `session-end`  
+**Timeout:** `timeout` when given, else `HOOK_TIMEOUT` (0.5s); the provider passes `SESSION_END_TIMEOUT` (10s) for `session-end` and `PRE_COMPACT_TIMEOUT` (2s) for `pre-compact`  
 **Errors:** Swallowed (logged at exception level)
 
 Dropped without a request while the client is paused: after `FAILURE_THRESHOLD` (3) consecutive transport failures it stops calling the server for `COOLDOWN_SECONDS` (60s), and `last_failure()` explains why. A successful request clears that state.

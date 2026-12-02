@@ -211,9 +211,18 @@ def test_nearest_toml_routes_search_writes_handoff_and_hooks(
     # The mirror is now background work (D4), so drain it before inspecting the
     # two synchronous write-page requests.
     deferred_workers.pop()()
-    for request in requests[-2:]:
+    # Each write first reads the live page (to keep its pin), so filter by
+    # route: both the reads and the writes must carry the marker's scope.
+    writes = [r for r in requests if r.url.path == "/admin/write-page"]
+    reads = [r for r in requests if r.url.path == "/admin/read-page"]
+    assert len(writes) == 2
+    assert len(reads) == 2
+    for request in writes:
         body = json.loads(request.content)
         assert (body["workspace"], body["project"]) == (workspace, project)
+    for request in reads:
+        params = dict(request.url.params)
+        assert (params["workspace"], params["project"]) == (workspace, project)
     provider.sync_turn("test prompt", "test answer")
     provider.on_session_end([])
     for worker in deferred_workers:

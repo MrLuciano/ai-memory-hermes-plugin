@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import ANY, MagicMock
 
 import httpx
@@ -493,3 +494,192 @@ def test_write_page_rejects_an_escaping_path_without_a_request() -> None:
     client._transport = httpx.MockTransport(handler)
     with pytest.raises(ValueError):
         client.write_page("../outside", "body", workspace="w", project="p")
+
+
+# --- Verified writes: pin preservation, no-op skip, timeout recovery ---
+
+
+class _FakeWiki:
+    """A minimal /admin/read-page + /admin/write-page server with one page."""
+
+    def __init__(self, page: dict[str, object] | None = None) -> None:
+        self.page = page
+        self.writes: list[dict[str, object]] = []
+        self.reads = 0
+        self.fail_read = False
+        self.timeouts = 0  # write timeouts to raise before answering
+        self.land_on_timeout = False
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/admin/read-page":
+            self.reads += 1
+            assert request.url.params["workspace"] == "w"
+            assert request.url.params["project"] == "p"
+            if self.fail_read:
+                raise httpx.ConnectError("read refused")
+            if self.page is None:
+                return httpx.Response(404, json={"error": "not found"})
+            return httpx.Response(200, json=self.page)
+        if request.url.path == "/admin/write-page":
+            payload = json.loads(request.content)
+            self.writes.append(payload)
+            if self.timeouts:
+                self.timeouts -= 1
+                if self.land_on_timeout:
+                    self._store(payload)
+                raise httpx.ReadTimeout("write timed out")
+            self._store(payload)
+            return httpx.Response(200, json={"page_id": "p1", "path": payload["path"]})
+        raise AssertionError(f"unexpected request {request.url}")
+
+    def _store(self, payload: dict[str, object]) -> None:
+        frontmatter: dict[str, object] = {"tier": payload.get("tier", "semantic")}
+        if payload.get("tags"):
+            frontmatter["tags"] = payload["tags"]
+        if payload.get("pinned"):
+            frontmatter["pinned"] = True
+        self.page = {
+            "path": payload["path"], "workspace": "w", "project": "p",
+            "title": None, "body": payload["body"], "frontmatter": frontmatter,
+        }
+
+
+def _wiki_client(wiki: _FakeWiki) -> AiMemoryClient:
+    client = AiMemoryClient(AiMemoryConfig(server_url="http://x:49374"))
+    client._transport = httpx.MockTransport(wiki)
+    return client
+
+
+def _page(body: str, **frontmatter: object) -> dict[str, object]:
+    return {"path": "x.md", "workspace": "w", "project": "p", "title": None,
+            "body": body, "frontmatter": {"tier": "semantic", **frontmatter}}
+
+
+def test_a_new_page_is_written_and_reported_as_new() -> None:
+    wiki = _FakeWiki()
+    result = _wiki_client(wiki).write_page("x", "body", workspace="w", project="p")
+    assert len(wiki.writes) == 1
+    assert "pinned" not in wiki.writes[0]
+    assert result["existed"] is False
+    assert "previous_chars" not in result
+    assert result["page_id"] == "p1"
+
+
+def test_a_pinned_page_keeps_its_pin_on_rewrite() -> None:
+    """ai-memory removes a pin a write does not resend (wiki.rs:4510-4513)."""
+    wiki = _FakeWiki(_page("old body", pinned=True))
+    result = _wiki_client(wiki).write_page("x", "new body", workspace="w", project="p")
+    assert wiki.writes[0]["pinned"] is True
+    assert result["existed"] is True
+    assert result["previous_chars"] == len("old body")
+
+
+def test_a_pin_declared_in_the_body_frontmatter_is_sent() -> None:
+    wiki = _FakeWiki()
+    body = "---\ntitle: Rule\npinned: true\n---\n# Rule\n"
+    _wiki_client(wiki).write_page("x", body, workspace="w", project="p")
+    assert wiki.writes[0]["pinned"] is True
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "# Rule\npinned: true\n",  # not in a frontmatter block
+        "---\npinned: false\n---\n",
+        "---\ntitle: x\n",  # unterminated block
+    ],
+)
+def test_no_pin_without_a_frontmatter_declaration(body: str) -> None:
+    wiki = _FakeWiki()
+    _wiki_client(wiki).write_page("x", body, workspace="w", project="p")
+    assert "pinned" not in wiki.writes[0]
+
+
+def test_an_identical_write_is_skipped() -> None:
+    wiki = _FakeWiki(_page("same body\n", tags=["a"]))
+    result = _wiki_client(wiki).write_page("x", "same body", tags=["a"], workspace="w",
+                                           project="p")
+    assert wiki.writes == []
+    assert result == {"ok": True, "path": "x.md", "unchanged": True, "existed": True,
+                      "previous_chars": len("same body\n")}
+
+
+def test_an_identical_pinned_page_is_skipped_without_unpinning() -> None:
+    wiki = _FakeWiki(_page("same", pinned=True))
+    result = _wiki_client(wiki).write_page("x", "same", workspace="w", project="p")
+    assert wiki.writes == []
+    assert result["unchanged"] is True
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "frontmatter"),
+    [
+        ({"tags": ["b"]}, {"tags": ["a"]}),  # tags-only change
+        ({}, {"tags": ["a"]}),  # tags removed
+        ({"tier": "episodic"}, {}),  # tier-only change
+        ({"pinned": True}, {}),  # newly pinned
+    ],
+)
+def test_a_metadata_only_change_is_still_written(
+    kwargs: dict[str, Any], frontmatter: dict[str, object]
+) -> None:
+    """The skip must not swallow a change the server would store."""
+    wiki = _FakeWiki(_page("same", **frontmatter))
+    result = _wiki_client(wiki).write_page("x", "same", workspace="w", project="p", **kwargs)
+    assert len(wiki.writes) == 1
+    assert "unchanged" not in result
+
+
+def test_a_failed_read_does_not_block_the_write() -> None:
+    wiki = _FakeWiki(_page("old", pinned=True))
+    wiki.fail_read = True
+    result = _wiki_client(wiki).write_page("x", "new", workspace="w", project="p")
+    assert len(wiki.writes) == 1
+    # Unknown, not "absent": the result does not claim the page was new.
+    assert "existed" not in result
+    assert result["page_id"] == "p1"
+
+
+def test_a_read_error_status_does_not_block_the_write() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/admin/read-page":
+            return httpx.Response(500, json={"error": "disk"})
+        return httpx.Response(200, json={"page_id": "p1", "path": "x.md"})
+
+    client = AiMemoryClient(AiMemoryConfig(server_url="http://x:49374"))
+    client._transport = httpx.MockTransport(handler)
+    assert client.write_page("x", "b", workspace="w", project="p")["page_id"] == "p1"
+
+
+def test_a_timed_out_write_that_landed_is_reported_as_written() -> None:
+    wiki = _FakeWiki()
+    wiki.timeouts = 1
+    wiki.land_on_timeout = True
+    result = _wiki_client(wiki).write_page("x", "body", workspace="w", project="p")
+    assert len(wiki.writes) == 1  # no resend
+    assert result["ok"] is True
+    assert result["recovered_after_timeout"] is True
+    assert result["path"] == "x.md"
+
+
+def test_a_timed_out_write_that_was_lost_is_resent_once_in_full() -> None:
+    wiki = _FakeWiki()
+    wiki.timeouts = 1
+    result = _wiki_client(wiki).write_page("x", "body", tags=["t"], pinned=True,
+                                           workspace="w", project="p")
+    assert len(wiki.writes) == 2
+    assert wiki.writes[0] == wiki.writes[1]
+    assert result["page_id"] == "p1"
+
+
+def test_a_write_that_times_out_twice_raises() -> None:
+    wiki = _FakeWiki()
+    wiki.timeouts = 2
+    with pytest.raises(httpx.TimeoutException):
+        _wiki_client(wiki).write_page("x", "body", workspace="w", project="p")
+    assert len(wiki.writes) == 2
+
+
+def test_read_page_returns_none_for_a_missing_page() -> None:
+    wiki = _FakeWiki()
+    assert _wiki_client(wiki).read_page("x.md", "w", "p") is None

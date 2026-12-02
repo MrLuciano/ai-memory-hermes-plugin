@@ -8,6 +8,10 @@
 
 ### Fixed
 
+- A rewrite no longer unpins a page. ai-memory's `pinned` defaults to false and a write that does not resend it removes the pin, so `write_page` now reads the live page first (`GET /admin/read-page`, 2s `READ_TIMEOUT`) and sends `pinned` when the page is pinned or the body's own frontmatter declares `pinned: true`. A failed read never blocks the write.
+- A write that times out is resolved by reading the page back: a write that landed is reported as written (`recovered_after_timeout`), and a lost one is resent once with the full payload.
+- A write that would change nothing (same body, tags, tier and pin as the live page) is not sent. A tags-only or tier-only change is still written.
+- `ai_memory_write` reports whether it updated an existing page (`existed`, `previous_chars`) or changed nothing (`unchanged`). It reports sizes and flags only, never the previous body. Ported from the fork by EmanuelNog (`82f86e1`); the fork's near-duplicate search was left out.
 - Page paths are canonical. ai-memory's uniqueness index is `(workspace, project, path) WHERE is_latest`, and the server keeps whatever path it is given, so `_rules/x` and `_rules/x.md` became two live pages for one fact and a write with the other spelling superseded nothing. `write_page` and the `ai_memory_write` tool now convert `\` to `/`, strip leading `./`, `/` and repeated `//`, drop `.` segments and ensure the `.md` suffix; `..`, an empty path and a Windows drive prefix are refused locally with `retry: false` instead of a remote 400. The tool result returns the canonical `path` (`written` is kept for compatibility). The mirror path `hermes-memory/{target}.md` is already canonical and does not move. Ported from the fork by EmanuelNog (`82f86e1`).
 
 ### Tests

@@ -773,3 +773,21 @@ def test_mirror_path_is_unchanged_by_normalisation(provider: AiMemoryProvider) -
     provider.on_memory_write("add", "memory", "# entry")
     provider.shutdown()
     assert provider._client.write_page.call_args.kwargs["path"] == "hermes-memory/memory.md"
+
+
+def test_write_tool_reports_an_update_without_the_previous_body(
+    provider: AiMemoryProvider,
+) -> None:
+    provider._client.write_page.return_value = {
+        "page_id": "p1", "existed": True, "previous_chars": 42, "body": "old text",
+    }
+    result = json.loads(provider.handle_tool_call("ai_memory_write", {"path": "x", "body": "b"}))
+    assert result == {"ok": True, "path": "x.md", "written": "x.md", "existed": True,
+                      "previous_chars": 42}
+
+
+def test_write_tool_reports_an_unchanged_page(provider: AiMemoryProvider) -> None:
+    provider._client.write_page.return_value = {"ok": True, "unchanged": True, "existed": True}
+    result = json.loads(provider.handle_tool_call("ai_memory_write", {"path": "x", "body": "b"}))
+    assert result["ok"] is True
+    assert result["unchanged"] is True

@@ -38,6 +38,11 @@ HOOK_TIMEOUT = 0.5
 # A batch drain is a background delivery, not a turn-critical call.
 DRAIN_TIMEOUT = 10.0
 WRITE_TIMEOUT = 10.0
+# Read-back budget for a write: the pre-write read that preserves a pin and
+# the post-timeout read that tells a landed write from a lost one. Same
+# loopback server as the write, so a slow read is a failure signal, not a
+# reason to hold the turn.
+READ_TIMEOUT = 2.0
 # Handoff is fetched once, synchronously, on session start against a
 # loopback server. Keep it short so a stalled server cannot delay startup.
 HANDOFF_TIMEOUT = 2.0
@@ -61,6 +66,38 @@ COOLDOWN_SECONDS = 60.0
 
 
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:/")
+_PINNED_LINE_RE = re.compile(
+    r"^\s*pinned\s*:\s*(?:true|yes|on)\s*$", re.IGNORECASE | re.MULTILINE
+)
+# ai-memory's default tier when a write names none
+# (``default_write_tier``, crates/ai-memory-mcp/src/admin.rs:8878).
+_DEFAULT_TIER = "semantic"
+
+
+def _declares_pinned(body: str) -> bool:
+    """Whether the body's own leading frontmatter block asks for a pin.
+
+    ai-memory reads ``pinned`` from the write payload only
+    (``WritePageAdminRequest.pinned``, crates/ai-memory-mcp/src/admin.rs:
+    8874-8876); a ``pinned: true`` line inside the body is inert there. The
+    author's intent is honoured by sending the flag.
+    """
+    head = (body or "").lstrip()
+    if not head.startswith("---"):
+        return False
+    end = head.find("\n---", 3)
+    return bool(_PINNED_LINE_RE.search(head[3:end] if end >= 0 else ""))
+
+
+def _frontmatter(page: dict[str, Any] | None) -> dict[str, Any]:
+    frontmatter = (page or {}).get("frontmatter")
+    return frontmatter if isinstance(frontmatter, dict) else {}
+
+
+def _same_body(left: Any, right: Any) -> bool:
+    # The server re-emits the markdown file, which can change surrounding
+    # whitespace; the content is what identifies a version.
+    return str(left or "").strip() == str(right or "").strip()
 
 
 def normalise_page_path(path: str) -> str:
@@ -214,6 +251,38 @@ class AiMemoryClient:
             return []
         return [item for item in data if isinstance(item, dict)][:limit]
 
+    def read_page(self, path: str, workspace: str, project: str) -> dict[str, Any] | None:
+        """One page, or ``None`` when it does not exist.
+
+        ``GET /admin/read-page`` takes ``workspace`` and ``project`` as
+        required strings plus a ``path`` (crates/ai-memory-mcp/src/admin.rs:
+        2186-2198) and answers ``{path, workspace, project, title, body,
+        frontmatter, served_from?, expired?}`` - there is no ``page_id``
+        (admin.rs:2200-2214). A missing page and an unknown project are both
+        404 (admin.rs:2216-2345, 2436).
+        """
+        params = {"workspace": workspace, "project": project, "path": path}
+        r = self._request("GET", "/admin/read-page", params=params, timeout=READ_TIMEOUT)
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        data = r.json()
+        return data if isinstance(data, dict) else None
+
+    def _read_quietly(
+        self, path: str, workspace: str, project: str
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """``(known, page)``: a read that can never fail the write around it.
+
+        ``known`` is False when the read itself failed, so "the page does not
+        exist" (``(True, None)``) is never confused with "we could not tell".
+        """
+        try:
+            return True, self.read_page(path, workspace, project)
+        except Exception:
+            log.debug("ai-memory read-back failed for %s", path, exc_info=True)
+            return False, None
+
     def write_page(
         self,
         path: str,
@@ -224,9 +293,35 @@ class AiMemoryClient:
         workspace: str = "",
         project: str = "",
     ) -> dict[str, Any]:
+        """Write or update one page, and report what actually happened.
+
+        Beyond the raw POST:
+
+        - the path is canonical (``normalise_page_path``);
+        - a pin survives the rewrite. ai-memory's ``pinned`` defaults to false
+          and a write without it REMOVES the pin from the page
+          (``canonicalize_index_frontmatter``,
+          crates/ai-memory-wiki/src/wiki.rs:4496-4515), so a pin already on
+          the live page, or declared in the body's own frontmatter, is sent;
+        - a write that would change nothing is not sent. The store already
+          skips an identical version (crates/ai-memory-store/src/ops.rs:
+          2314-2345), but only when tags, tier and pin match too. The skip
+          here applies the same rule to what this client can see, so a
+          tags-only or tier-only change is still written;
+        - a timeout is resolved by reading the page back: a write that landed
+          is reported as landed, and a lost one is resent once with the full
+          payload. A resend of a write that did land is harmless, because the
+          store skips the identical version;
+        - the result says whether the page ``existed`` and how long it was
+          (``previous_chars``), so the caller can tell an update from a new
+          page.
+
+        A failed read never turns a write into an error: the write then goes
+        ahead exactly as it would have without the read.
+        """
         # ai-memory's ``WritePageAdminRequest`` declares ``workspace`` and
         # ``project`` as required strings, not options
-        # (``crates/ai-memory-mcp/src/admin.rs:8342-8347``), so a missing
+        # (``crates/ai-memory-mcp/src/admin.rs:8845-8849``), so a missing
         # field is an Axum JSON rejection (422). Always send both and fail
         # here, where the message names the problem, rather than leaving the
         # caller to decode a remote 422.
@@ -235,27 +330,67 @@ class AiMemoryClient:
         if not workspace.strip() or not project.strip():
             raise ValueError("write_page requires both workspace and project")
         canonical = normalise_page_path(path)
+        tag_list = list(tags or [])
+        tier_name = tier or _DEFAULT_TIER
+
+        known, existing = self._read_quietly(canonical, workspace, project)
+        live = _frontmatter(existing)
+        pin = bool(pinned or _declares_pinned(body) or live.get("pinned") is True)
+
+        report: dict[str, Any] = {}
+        if known:
+            report["existed"] = existing is not None
+        if existing is not None:
+            report["previous_chars"] = len(str(existing.get("body") or ""))
+            if (
+                _same_body(existing.get("body"), body)
+                and list(live.get("tags") or []) == tag_list
+                and str(live.get("tier") or _DEFAULT_TIER) == tier_name
+                and (live.get("pinned") is True) == pin
+            ):
+                return {"ok": True, "path": canonical, "unchanged": True, **report}
+
         payload: dict[str, Any] = {
             "path": canonical,
             "body": body,
             "workspace": workspace,
             "project": project,
         }
-        if tags:
-            payload["tags"] = tags
+        if tag_list:
+            payload["tags"] = tag_list
         if tier:
             payload["tier"] = tier
-        if pinned:
-            payload["pinned"] = pinned
-        r = self._request("POST", "/admin/write-page", json=payload, timeout=WRITE_TIMEOUT)
-        r.raise_for_status()
-        data = r.json()
-        result: dict[str, Any] = dict(data) if isinstance(data, dict) else {}
+        if pin:
+            payload["pinned"] = True
+        result = self._post_write(payload)
         # The server echoes the path it stored (WritePageResponse,
         # crates/ai-memory-mcp/src/admin.rs:8878-8890); without an echo, the
         # path sent is the one stored.
         result.setdefault("path", canonical)
+        result.update(report)
         return result
+
+    def _post_write(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """POST the write; on a timeout, read back before resending once."""
+        try:
+            r = self._request("POST", "/admin/write-page", json=payload, timeout=WRITE_TIMEOUT)
+        except httpx.TimeoutException:
+            known, landed = self._read_quietly(
+                payload["path"], payload["workspace"], payload["project"]
+            )
+            if landed is not None and _same_body(landed.get("body"), payload["body"]):
+                log.warning("ai-memory write timed out after landing: %s", payload["path"])
+                # read-page has no page_id, so success is stated explicitly.
+                return {"ok": True, "path": payload["path"], "recovered_after_timeout": True}
+            log.warning(
+                "ai-memory write timed out %s; resending %s",
+                "without landing" if known else "and could not be verified",
+                payload["path"],
+            )
+            r = self._request("POST", "/admin/write-page", json=payload, timeout=WRITE_TIMEOUT)
+        r.raise_for_status()
+        data = r.json()
+        return dict(data) if isinstance(data, dict) else {}
 
     def status(self) -> dict[str, Any]:
         r = self._request("GET", "/admin/status", timeout=SEARCH_TIMEOUT)

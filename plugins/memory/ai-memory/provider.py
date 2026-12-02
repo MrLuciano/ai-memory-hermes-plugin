@@ -1106,7 +1106,15 @@ class AiMemoryProvider(MemoryProvider):
         if not (result.get("ok", False) or result.get("page_id")):
             return result
         # ``written`` is kept for callers of the original result shape.
-        return {"ok": True, "path": path, "written": path}
+        response: dict[str, Any] = {"ok": True, "path": path, "written": path}
+        # What the client learned around the write: whether this updated an
+        # existing page (and how long it was), whether nothing needed writing,
+        # and whether a timeout was resolved by reading the page back. Sizes
+        # and flags only - never the previous body.
+        for key in ("existed", "previous_chars", "unchanged", "recovered_after_timeout"):
+            if key in result:
+                response[key] = result[key]
+        return response
 
     def _status(self) -> dict[str, Any]:
         return self._client.status()
