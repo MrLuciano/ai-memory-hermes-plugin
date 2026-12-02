@@ -30,6 +30,7 @@ uv run pytest --cov
 
 ## Cleanup
 After a development session, execute a cleanup on local generated temporary files. Also do that after pushing to git.
+Watch all used temp files, worktrees, etc. in the code space and related scripts in order to do a proper cleanup.
 
 
 ## Project Structure
