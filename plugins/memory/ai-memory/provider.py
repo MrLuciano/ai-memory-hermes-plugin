@@ -19,7 +19,9 @@ try:
     from . import spool as hook_spool
     from .client import (
         PRE_COMPACT_TIMEOUT,
+        READ_TIMEOUT,
         SESSION_END_TIMEOUT,
+        WRITE_TIMEOUT,
         AiMemoryClient,
         normalise_page_path,
     )
@@ -36,7 +38,9 @@ except ImportError:  # pragma: no cover - exercised by the standalone path
     import spool as hook_spool  # type: ignore[no-redef]
     from client import (  # type: ignore[no-redef]
         PRE_COMPACT_TIMEOUT,
+        READ_TIMEOUT,
         SESSION_END_TIMEOUT,
+        WRITE_TIMEOUT,
         AiMemoryClient,
         normalise_page_path,
     )
@@ -85,6 +89,9 @@ _SHUTDOWN_JOIN_TIMEOUT = 5.0
 # returned while that daemon worker was still in flight and the session close
 # (plus its auto-handoff) was lost at interpreter exit.
 _SESSION_END_JOIN_TIMEOUT = SESSION_END_TIMEOUT
+# A mirror write reads the live page before it posts (to keep a pin), so at
+# shutdown it may need a read plus a write; the generic 5s slice cut it off.
+_MIRROR_JOIN_TIMEOUT = READ_TIMEOUT + WRITE_TIMEOUT
 # Hard cap for a single shutdown() call: the longest worker budget plus a
 # generic slice for any other workers still in flight.
 _MAX_SHUTDOWN_JOIN_TIMEOUT = _SESSION_END_JOIN_TIMEOUT + _SHUTDOWN_JOIN_TIMEOUT
@@ -983,7 +990,9 @@ class AiMemoryProvider(MemoryProvider):
         # Mirror on a tracked background thread, so a slow server cannot
         # stall the tool loop. (The bundled byterover provider used to do the
         # same; it was removed in Hermes v0.23.6.)
-        self._spawn_worker(_do, name="ai-memory-memory-write")
+        self._spawn_worker(
+            _do, name="ai-memory-memory-write", join_budget=_MIRROR_JOIN_TIMEOUT
+        )
 
     def on_session_switch(
         self,
@@ -1233,12 +1242,20 @@ class AiMemoryProvider(MemoryProvider):
             return self._tool_failure(
                 "Write disabled: project scope is unknown or this is a non-primary run",
                 retry=False,
+                # The store is fine - search still works - so the model must
+                # not read this as "ai-memory is down".
+                unavailable=False,
                 error="Write disabled: project scope is unknown or non-primary",
             )
+        raw_path = str(args.get("path") or "")
         try:
-            # Normalised here, not only in the client, so the tool result can
-            # name the page that was actually written: ``x`` lands as ``x.md``.
-            path = normalise_page_path(str(args.get("path") or ""))
+            # Validated here so a bad path is refused before any request, and
+            # so the result can name the canonical page (``x`` lands as
+            # ``x.md``). The client receives the cleaned path WITHOUT the
+            # forced suffix: it decides between ``x.md`` and a legacy ``x``
+            # written before canonical paths.
+            path = normalise_page_path(raw_path)
+            cleaned = normalise_page_path(raw_path, ensure_md=False)
         except ValueError as exc:
             # ValueError text here is our own message about the given path.
             return self._tool_failure(
@@ -1249,7 +1266,7 @@ class AiMemoryProvider(MemoryProvider):
             return refused
         try:
             result = context.client.write_page(
-                path=path,
+                path=cleaned,
                 body=args.get("body", ""),
                 tags=args.get("tags"),
                 workspace=context.workspace,
@@ -1260,8 +1277,11 @@ class AiMemoryProvider(MemoryProvider):
             return self._failure_from(exc, context.client)
         if not (result.get("ok", False) or result.get("page_id")):
             return result
-        # ``written`` is kept for callers of the original result shape.
-        response: dict[str, Any] = {"ok": True, "path": path, "written": path}
+        # The client may have written a legacy page saved without ``.md``
+        # instead of ``path``; report the page actually written. ``written``
+        # is kept for callers of the original result shape.
+        written = str(result.get("path") or path)
+        response: dict[str, Any] = {"ok": True, "path": written, "written": written}
         # What the client learned around the write: whether this updated an
         # existing page (and how long it was), whether nothing needed writing,
         # and whether a timeout was resolved by reading the page back. Sizes

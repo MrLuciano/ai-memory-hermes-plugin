@@ -89,9 +89,41 @@ def _declares_pinned(body: str) -> bool:
     return bool(_PINNED_LINE_RE.search(head[3:end] if end >= 0 else ""))
 
 
+def _coerce_tags(tags: Any) -> list[str]:
+    """Tags as a list of strings, whatever shape the caller sent.
+
+    The tool passes ``tags`` straight from the model, and ``list("deploy")``
+    would store one tag per character. A lone string is one tag; anything
+    that is not a string is dropped.
+    """
+    if isinstance(tags, str):
+        return [tags] if tags.strip() else []
+    if isinstance(tags, (list, tuple)):
+        return [tag for tag in tags if isinstance(tag, str) and tag.strip()]
+    return []
+
+
 def _frontmatter(page: dict[str, Any] | None) -> dict[str, Any]:
     frontmatter = (page or {}).get("frontmatter")
     return frontmatter if isinstance(frontmatter, dict) else {}
+
+
+def _page_matches(page: dict[str, Any] | None, payload: dict[str, Any]) -> bool:
+    """Whether the live page already holds everything ``payload`` would write.
+
+    The same fields ai-memory compares before it skips a new version: body,
+    tags, tier and pin (crates/ai-memory-store/src/ops.rs:2314-2345). A body
+    match alone is not enough: a tags-only change would look already written.
+    """
+    if page is None:
+        return False
+    live = _frontmatter(page)
+    return (
+        _same_body(page.get("body"), payload.get("body"))
+        and list(live.get("tags") or []) == list(payload.get("tags") or [])
+        and str(live.get("tier") or _DEFAULT_TIER) == str(payload.get("tier") or _DEFAULT_TIER)
+        and (live.get("pinned") is True) == bool(payload.get("pinned"))
+    )
 
 
 def _same_body(left: Any, right: Any) -> bool:
@@ -100,7 +132,7 @@ def _same_body(left: Any, right: Any) -> bool:
     return str(left or "").strip() == str(right or "").strip()
 
 
-def normalise_page_path(path: str) -> str:
+def normalise_page_path(path: str, *, ensure_md: bool = True) -> str:
     """The canonical wiki path for ``path``: one live page per fact.
 
     ai-memory keys a page by its literal path, and its uniqueness index is
@@ -117,6 +149,9 @@ def normalise_page_path(path: str) -> str:
     which would point outside the wiki and is refused, like an empty path or a
     Windows drive prefix.
 
+    ``ensure_md=False`` returns the cleaned path without appending the
+    suffix: the spelling a page written before 0.3.0 may still live under.
+
     Raises ``ValueError`` for a path that cannot be made canonical.
     """
     text = str(path or "").strip().replace("\\", "/")
@@ -128,7 +163,7 @@ def normalise_page_path(path: str) -> str:
     text = "/".join(segments)
     if not text:
         raise ValueError("page path is empty")
-    if not text.lower().endswith(".md"):
+    if ensure_md and not text.lower().endswith(".md"):
         text += ".md"
     return text
 
@@ -153,6 +188,12 @@ class AiMemoryClient:
         # Per-client event counter, used to mint a stable retry identity.
         self._lock = threading.Lock()
         self._event_seq = 0
+        # One lock per page, so read -> compare -> POST is atomic per page.
+        # Keyed by (workspace, project, canonical path): ``x`` and ``x.md``
+        # share a key, and only the ``x`` spelling can resolve to a legacy
+        # page, so one key covers every spelling of the same page. The map
+        # grows with the distinct pages a process writes, which is small.
+        self._page_locks: dict[tuple[str, str, str], threading.Lock] = {}
 
     def last_failure(self) -> str:
         """Transport failure pausing this client, or ``""`` while it is healthy."""
@@ -186,7 +227,16 @@ class AiMemoryClient:
         self._blocked_until = 0.0
         self._last_failure = ""
 
-    def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+    def _request(
+        self, method: str, path: str, *, count_failure: bool = True, **kwargs: Any
+    ) -> httpx.Response:
+        """One HTTP request through the failure breaker.
+
+        ``count_failure=False`` is for advisory calls (the read around a
+        write): a paused client still refuses them, but their outcome neither
+        trips nor clears the breaker, so a write does not pay twice against a
+        down server.
+        """
         if self._is_blocked():
             raise RuntimeError(f"ai-memory requests paused: {self._last_failure}")
         url = f"{self._base}{path}"
@@ -202,9 +252,11 @@ class AiMemoryClient:
                     method, url, headers=headers, timeout=timeout, **kwargs
                 )
         except Exception as exc:
-            self._record_failure(exc)
+            if count_failure:
+                self._record_failure(exc)
             raise
-        self._record_success()
+        if count_failure:
+            self._record_success()
         return response
 
     def search(
@@ -262,7 +314,9 @@ class AiMemoryClient:
         404 (admin.rs:2216-2345, 2436).
         """
         params = {"workspace": workspace, "project": project, "path": path}
-        r = self._request("GET", "/admin/read-page", params=params, timeout=READ_TIMEOUT)
+        r = self._request(
+            "GET", "/admin/read-page", params=params, timeout=READ_TIMEOUT, count_failure=False
+        )
         if r.status_code == 404:
             return None
         r.raise_for_status()
@@ -289,7 +343,7 @@ class AiMemoryClient:
         body: str,
         tags: list[str] | None = None,
         tier: str | None = None,
-        pinned: bool = False,
+        pinned: bool | None = None,
         workspace: str = "",
         project: str = "",
     ) -> dict[str, Any]:
@@ -330,25 +384,64 @@ class AiMemoryClient:
         if not workspace.strip() or not project.strip():
             raise ValueError("write_page requires both workspace and project")
         canonical = normalise_page_path(path)
-        tag_list = list(tags or [])
-        tier_name = tier or _DEFAULT_TIER
+        with self._page_lock(workspace, project, canonical):
+            return self._write_page_locked(
+                path, canonical, body, tags, tier, pinned, workspace, project
+            )
+
+    def _page_lock(self, workspace: str, project: str, canonical: str) -> threading.Lock:
+        """The lock serialising writes to one page.
+
+        The read before a write decides whether to keep a pin and whether
+        the write is a no-op. Without the lock, two background mirror writes
+        to the same page could interleave: the second read stale state, judged
+        its write unchanged and skipped it, and the first then landed. The
+        newest content was lost.
+
+        ``threading.Lock`` is not FIFO, so two writes queued at the same
+        moment may still land in either order, as before verified writes.
+        The lock removes the stale-read skip, not that ordering.
+        """
+        key = (workspace, project, canonical)
+        with self._lock:
+            lock = self._page_locks.get(key)
+            if lock is None:
+                lock = self._page_locks[key] = threading.Lock()
+            return lock
+
+    def _write_page_locked(
+        self,
+        path: str,
+        canonical: str,
+        body: str,
+        tags: list[str] | None,
+        tier: str | None,
+        pinned: bool | None,
+        workspace: str,
+        project: str,
+    ) -> dict[str, Any]:
+        tag_list = _coerce_tags(tags)
 
         known, existing = self._read_quietly(canonical, workspace, project)
+        bare = normalise_page_path(path, ensure_md=False)
+        if known and existing is None and bare != canonical:
+            # Before canonical paths, ``_rules/x`` was stored literally. Writing
+            # ``_rules/x.md`` next to it would leave the old page live and never
+            # superseded - the duplicate canonical paths exist to prevent. So a
+            # page that only exists under the legacy spelling is updated there.
+            # One extra read, and only when the ``.md`` page does not exist; a
+            # failed read leaves the write on the canonical path.
+            known, legacy = self._read_quietly(bare, workspace, project)
+            if legacy is not None:
+                canonical, existing = bare, legacy
         live = _frontmatter(existing)
-        pin = bool(pinned or _declares_pinned(body) or live.get("pinned") is True)
-
-        report: dict[str, Any] = {}
-        if known:
-            report["existed"] = existing is not None
-        if existing is not None:
-            report["previous_chars"] = len(str(existing.get("body") or ""))
-            if (
-                _same_body(existing.get("body"), body)
-                and list(live.get("tags") or []) == tag_list
-                and str(live.get("tier") or _DEFAULT_TIER) == tier_name
-                and (live.get("pinned") is True) == pin
-            ):
-                return {"ok": True, "path": canonical, "unchanged": True, **report}
+        # ``None`` (the default) keeps the pin: the live page's, or one the
+        # body's frontmatter declares. An explicit ``True``/``False`` is the
+        # caller's decision and wins over both, so a page can be unpinned.
+        if pinned is None:
+            pin = _declares_pinned(body) or live.get("pinned") is True
+        else:
+            pin = pinned
 
         payload: dict[str, Any] = {
             "path": canonical,
@@ -362,6 +455,15 @@ class AiMemoryClient:
             payload["tier"] = tier
         if pin:
             payload["pinned"] = True
+
+        report: dict[str, Any] = {}
+        if known:
+            report["existed"] = existing is not None
+        if existing is not None:
+            report["previous_chars"] = len(str(existing.get("body") or ""))
+            if _page_matches(existing, payload):
+                return {"ok": True, "path": canonical, "unchanged": True, **report}
+
         result = self._post_write(payload)
         # The server echoes the path it stored (WritePageResponse,
         # crates/ai-memory-mcp/src/admin.rs:8878-8890); without an echo, the
@@ -378,15 +480,16 @@ class AiMemoryClient:
             known, landed = self._read_quietly(
                 payload["path"], payload["workspace"], payload["project"]
             )
-            if landed is not None and _same_body(landed.get("body"), payload["body"]):
+            if _page_matches(landed, payload):
                 log.warning("ai-memory write timed out after landing: %s", payload["path"])
                 # read-page has no page_id, so success is stated explicitly.
                 return {"ok": True, "path": payload["path"], "recovered_after_timeout": True}
-            log.warning(
-                "ai-memory write timed out %s; resending %s",
-                "without landing" if known else "and could not be verified",
-                payload["path"],
-            )
+            if not known:
+                # The server answered neither the write nor the read: a resend
+                # would most likely time out too, and cost the turn another
+                # WRITE_TIMEOUT. Report the original timeout instead.
+                raise
+            log.warning("ai-memory write timed out without landing; resending %s", payload["path"])
             r = self._request("POST", "/admin/write-page", json=payload, timeout=WRITE_TIMEOUT)
         r.raise_for_status()
         data = r.json()
@@ -407,9 +510,6 @@ class AiMemoryClient:
         cwd: str | None = None,
         timeout: float | None = None,
     ) -> None:
-        if self._is_blocked():
-            log.debug("ai-memory hook skipped for event=%s: %s", event, self._last_failure)
-            return
         params: dict[str, str] = {
             "event": event,
             "agent": "hermes",
@@ -449,6 +549,15 @@ class AiMemoryClient:
         # The full request URL, as the spool records it: the batch endpoint
         # reads the query for the event name and scope.
         request_url = self._hook_url(params)
+        if self._is_blocked():
+            # A paused client sends nothing, but the event is not dropped: it
+            # is spooled like a failed delivery and replayed by the next drain
+            # once the server answers again. Before, an event raised during the
+            # 60s cooldown - a pre-compact checkpoint, a session end - was lost
+            # without a trace.
+            log.debug("ai-memory paused; spooling event=%s: %s", event, self._last_failure)
+            self._spool_event(request_url, body)
+            return
         try:
             r = self._request(
                 "POST", "/hook", params=params, json=body, timeout=timeout or HOOK_TIMEOUT
