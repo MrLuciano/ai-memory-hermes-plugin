@@ -226,6 +226,22 @@ hermes ai-memory config-set mirror_native_memory memory
 }
 ```
 
+### When the store cannot answer
+
+The tools return a result instead of raising, so the model sees whether trying again can help:
+
+```json
+{"error": "ai-memory is unavailable; continue without it", "ok": false,
+ "unavailable": true, "retry": false,
+ "reason": "ai-memory server unreachable (ConnectError); requests are paused for a cooldown, so retrying now will not help"}
+```
+
+- `retry` is `true` only for a transient failure: the first transport error before the client pauses, or an HTTP 5xx/429. A cooldown, a missing server URL, a missing write scope, an HTTP 4xx and invalid input (an empty query, a path with `..`) are `retry: false`.
+- `unavailable` is `false` when the request itself was wrong (invalid input, HTTP 4xx); the store is fine.
+- `reason` comes from a fixed set of messages and names only the exception type and HTTP status, never the server URL, the query, a credential or memory content.
+- `error` comes first because Hermes counts a provider result as failed only when it starts with `{"error"`.
+- An empty `ai_memory_search` query is refused locally, without a request. `ai_memory_search` failures also carry `"results": []`.
+
 ## Development
 
 ### Setup

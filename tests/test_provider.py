@@ -372,16 +372,20 @@ def test_initialize_uses_identity_when_no_configured_project(
     assert provider._config.project == "hermes-custom-profile"
 
 
-def test_prefetch_propagates_search_errors(provider: AiMemoryProvider) -> None:
+def test_prefetch_recalls_nothing_when_search_fails(provider: AiMemoryProvider) -> None:
+    """A failed recall injects nothing; it no longer raises into Hermes' turn."""
     provider._client.search = MagicMock(side_effect=RuntimeError("search failed"))
-    with pytest.raises(RuntimeError, match="search failed"):
-        provider.prefetch("test query")
+    assert provider.prefetch("test query") == ""
 
 
-def test_handle_tool_call_propagates_errors(provider: AiMemoryProvider) -> None:
+def test_handle_tool_call_returns_a_failure_instead_of_raising(
+    provider: AiMemoryProvider,
+) -> None:
     provider._client.search = MagicMock(side_effect=RuntimeError("search failed"))
-    with pytest.raises(RuntimeError):
-        provider.handle_tool_call("ai_memory_search", {"query": "test"})
+    result = json.loads(provider.handle_tool_call("ai_memory_search", {"query": "test"}))
+    assert result["ok"] is False
+    assert result["retry"] is False
+    assert "search failed" not in json.dumps(result)
 
 
 # ------------------------------------------------- background worker lifecycle

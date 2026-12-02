@@ -9,6 +9,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
+import httpx
+
 # Import siblings relatively when Hermes loads this plugin as a package, and
 # fall back to the absolute sibling names when it is loaded standalone. Either
 # way the plugin's modules stay out of the top-level namespace, so they cannot
@@ -583,7 +585,12 @@ class AiMemoryProvider(MemoryProvider):
         return [
             {
                 "name": "ai_memory_search",
-                "description": "Search the ai-memory wiki for relevant context",
+                "description": (
+                    "Search the ai-memory wiki for relevant context. The query must be "
+                    "non-empty. When the store cannot answer, the result has ok=false "
+                    "with unavailable/retry flags: retry only when retry is true, "
+                    "otherwise carry on without ai-memory."
+                ),
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -595,7 +602,11 @@ class AiMemoryProvider(MemoryProvider):
             },
             {
                 "name": "ai_memory_write",
-                "description": "Write a new page to the ai-memory wiki",
+                "description": (
+                    "Write or update one page in the ai-memory wiki. The page at `path` "
+                    "is updated in place when it exists. On failure the result has "
+                    "ok=false with unavailable/retry flags: retry only when retry is true."
+                ),
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -608,7 +619,10 @@ class AiMemoryProvider(MemoryProvider):
             },
             {
                 "name": "ai_memory_status",
-                "description": "Check ai-memory server health",
+                "description": (
+                    "Check ai-memory server health. An unreachable server is reported "
+                    "as ok=false with unavailable=true, not as an error."
+                ),
                 "parameters": {"type": "object", "properties": {}},
             },
         ]
@@ -1102,36 +1116,148 @@ class AiMemoryProvider(MemoryProvider):
             except Exception:
                 log.debug("ai-memory worker join failed", exc_info=True)
 
+    # The first key of a failed tool result. Hermes counts a provider result
+    # as failed only when it starts with ``{"error"`` (or carries
+    # ``"success": false``; hermes_cli/observability/shared_metrics_loop.py:
+    # 158-162), so ``error`` leads and the metrics stay honest.
+    _UNAVAILABLE = "ai-memory is unavailable; continue without it"
+
+    @staticmethod
+    def _tool_failure(
+        reason: str, *, retry: bool, unavailable: bool = True, error: str = ""
+    ) -> dict[str, Any]:
+        """A tool result for a call that could not be served.
+
+        Hermes turns a raised exception into ``{"error": "Memory tool 'x'
+        failed: <str(exc)>"}`` (agent/memory_manager.py:651-656). For an httpx
+        error that string is the request URL - server address and the search
+        query - and it tells the model nothing about whether to try again. A
+        result instead says whether the store is unavailable and whether a
+        retry in the same turn can help, and its ``reason`` is built here from
+        a closed set of messages: never an exception's text, a credential or
+        memory content.
+        """
+        return {
+            "error": error or (AiMemoryProvider._UNAVAILABLE if unavailable else reason),
+            "ok": False,
+            "unavailable": unavailable,
+            "retry": retry,
+            "reason": reason,
+        }
+
+    def _precheck(self, client: Any) -> dict[str, Any] | None:
+        """A failure known before any request: no server URL, or a paused client."""
+        if not self._config.server_url:
+            return self._tool_failure(self.unavailable_reason(), retry=False)
+        failure = getattr(client, "last_failure", None)
+        paused = failure() if callable(failure) else ""
+        if isinstance(paused, str) and paused:
+            return self._tool_failure(self._paused_reason(paused), retry=False)
+        return None
+
+    @staticmethod
+    def _paused_reason(failure: str) -> str:
+        """The cooldown reason, reduced to the failure's exception type.
+
+        ``last_failure()`` is ``"<Type>: <message>"``, and a transport message
+        can carry the request URL. Only the type is kept.
+        """
+        kind = failure.split(":", 1)[0].strip() or "transport failure"
+        return (
+            f"ai-memory server unreachable ({kind}); requests are paused "
+            "for a cooldown, so retrying now will not help"
+        )
+
+    def _failure_from(self, exc: Exception, client: Any) -> dict[str, Any]:
+        """Classify a failed call into an honest ``retry`` answer."""
+        if isinstance(exc, httpx.HTTPStatusError):
+            status = exc.response.status_code
+            if status == 429 or status >= 500:
+                return self._tool_failure(
+                    f"ai-memory answered HTTP {status}; it may succeed if tried again",
+                    retry=True,
+                )
+            return self._tool_failure(
+                f"ai-memory rejected the request (HTTP {status}); do not retry it unchanged",
+                retry=False,
+                unavailable=False,
+            )
+        # A transport failure that just tripped the client's cooldown (or a
+        # call refused because it was already paused) will fail again at once.
+        failure = getattr(client, "last_failure", None)
+        paused = failure() if callable(failure) else ""
+        if isinstance(paused, str) and paused:
+            return self._tool_failure(self._paused_reason(paused), retry=False)
+        if isinstance(exc, httpx.TransportError):
+            return self._tool_failure(
+                f"ai-memory server did not answer ({type(exc).__name__}); "
+                "one retry may succeed",
+                retry=True,
+            )
+        return self._tool_failure(
+            f"ai-memory call failed ({type(exc).__name__})", retry=False
+        )
+
     def _search(
         self, args: dict[str, Any], *, context: _OperationContext | None = None
     ) -> dict[str, Any]:
-        query = args.get("query", "")
+        query = args.get("query")
+        if not isinstance(query, str) or not query.strip():
+            # Nothing the server could answer: refused before any request.
+            return {
+                **self._tool_failure(
+                    "ai_memory_search needs a non-empty query", retry=False,
+                    unavailable=False,
+                ),
+                "results": [],
+            }
         max_results = args.get("max_results", 5)
         if not isinstance(max_results, int) or isinstance(max_results, bool):
             max_results = 5
         context = context or self._snapshot()
-        results = context.client.search(
-            query=query, limit=max_results, **context.search_params()
-        )
+        refused = self._precheck(context.client)
+        if refused is not None:
+            return {**refused, "results": []}
+        try:
+            results = context.client.search(
+                query=query, limit=max_results, **context.search_params()
+            )
+        except Exception as exc:
+            log.warning("ai-memory search failed (%s)", type(exc).__name__)
+            return {**self._failure_from(exc, context.client), "results": []}
         return {"ok": True, "results": results}
 
     def _write(self, args: dict[str, Any]) -> dict[str, Any]:
         context = self._snapshot()
         if not self._has_write_scope(context):
-            return {"ok": False, "error": "Write disabled: project scope is unknown or non-primary"}
+            return self._tool_failure(
+                "Write disabled: project scope is unknown or this is a non-primary run",
+                retry=False,
+                error="Write disabled: project scope is unknown or non-primary",
+            )
         try:
             # Normalised here, not only in the client, so the tool result can
             # name the page that was actually written: ``x`` lands as ``x.md``.
             path = normalise_page_path(str(args.get("path") or ""))
         except ValueError as exc:
-            return {"ok": False, "retry": False, "error": f"Invalid page path: {exc}"}
-        result = context.client.write_page(
-            path=path,
-            body=args.get("body", ""),
-            tags=args.get("tags"),
-            workspace=context.workspace,
-            project=context.project,
-        )
+            # ValueError text here is our own message about the given path.
+            return self._tool_failure(
+                f"Invalid page path: {exc}", retry=False, unavailable=False
+            )
+        refused = self._precheck(context.client)
+        if refused is not None:
+            return refused
+        try:
+            result = context.client.write_page(
+                path=path,
+                body=args.get("body", ""),
+                tags=args.get("tags"),
+                workspace=context.workspace,
+                project=context.project,
+            )
+        except Exception as exc:
+            log.warning("ai-memory write failed (%s)", type(exc).__name__)
+            return self._failure_from(exc, context.client)
         if not (result.get("ok", False) or result.get("page_id")):
             return result
         # ``written`` is kept for callers of the original result shape.
@@ -1146,4 +1272,12 @@ class AiMemoryProvider(MemoryProvider):
         return response
 
     def _status(self) -> dict[str, Any]:
-        return self._client.status()
+        client = self._client
+        refused = self._precheck(client)
+        if refused is not None:
+            return refused
+        try:
+            return client.status()
+        except Exception as exc:
+            log.warning("ai-memory status failed (%s)", type(exc).__name__)
+            return self._failure_from(exc, client)

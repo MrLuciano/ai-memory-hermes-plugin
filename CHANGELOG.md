@@ -8,6 +8,13 @@
 
 ### Fixed
 
+- `ai_memory_search`, `ai_memory_write` and `ai_memory_status` report a store that cannot answer as a result instead of raising. Hermes wrapped the exception as `{"error": "Memory tool 'x' failed: <exception text>"}`, which for an httpx error is the request URL, search query included, and said nothing about whether to try again. The result is now `{"error", "ok": false, "unavailable", "retry", "reason"}`:
+  - `retry` is `true` only for the first transport failure before the client pauses, or an HTTP 5xx/429. It is `false` for a cooldown, no server URL, no write scope, an HTTP 4xx and invalid input.
+  - `reason` names only the exception type or HTTP status, never the server URL, the query, a credential or memory content.
+  - `error` leads, so Hermes' metrics still count the call as failed.
+  - An empty search query is refused locally without a request.
+  - A failed recall in `prefetch` injects nothing instead of raising.
+  Ported from the fork by EmanuelNog (`82f86e1`), with `retry` set per failure instead of always `false`.
 - Recall hits name their scope. In `global` mode a page path alone could not tell two projects apart (each can hold its own `index.md`), so a hit the server attributes to a scope is now labelled `title (path) [workspace/project]`. In `project` mode the label would be noise and is shown only for a hit from another scope, which happens when an unresolved project scope falls back to a global search. Snippets are still decoded from HTML first. ai-memory 3.6.7 reports no `also_in` list on search hits, so the fork's `(also in …)` suffix is not ported. Ported from the fork by EmanuelNog (`b7f48cd`).
 - A rewrite no longer unpins a page. ai-memory's `pinned` defaults to false and a write that does not resend it removes the pin, so `write_page` now reads the live page first (`GET /admin/read-page`, 2s `READ_TIMEOUT`) and sends `pinned` when the page is pinned or the body's own frontmatter declares `pinned: true`. A failed read never blocks the write.
 - A write that times out is resolved by reading the page back: a write that landed is reported as written (`recovered_after_timeout`), and a lost one is resent once with the full payload.
