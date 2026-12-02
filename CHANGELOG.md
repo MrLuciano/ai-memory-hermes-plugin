@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.2.3] — 2026-12-02
+
+### Added
+
+- Hook events that could not be delivered are spooled on disk and drained through `POST /hook/batch`. ai-memory answers `POST /hook` with 202 *before* it persists, so an event lost between the 202 and the write — or sent while the server was down — was simply gone. The spool lives in the Hermes profile directory beside the plugin's own config; the bearer token is never written to disk, but resolved from the live config at drain time. A transport failure charges no attempt: the event stays spooled and the next drain retries, and only an item the server actually refused counts against the budget. Events expire after a week, or after five refusals.
+
+### Documentation
+
+- Recorded the resolution of issues #7, #8, #10 and #11 in `docs/`: the session-directory fallback, the `sys.path` shadowing fix, the project-scoped recall default and the `mirror_native_memory` config key. Each document states the defect, the fix, the upstream contract it relies on and how it was verified.
+
 ### Added
 
 - `mirror_native_memory` selects which native memory stores are mirrored into the wiki: `both` (default), `memory`, `user` or `none`. `USER.md` holds personal, cross-project memory, and mirroring it into whichever project is active puts personal notes into a project wiki that may be shared with a team or a client, duplicating the entry across every project Hermes was in when it changed. Set `mirror_native_memory` to `memory` or `none` to keep personal notes out of project wikis. An unrecognised target is not mirrored.
