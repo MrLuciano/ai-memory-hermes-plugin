@@ -24,6 +24,7 @@ hermes memory status
 uv sync
 uv run ruff check .
 uv run mypy .
+uv run python scripts/typecheck_plugin.py
 uv run pytest --cov
 ```
 
@@ -39,8 +40,11 @@ plugins/memory/ai-memory/
 ├── plugin.yaml   # Hermes metadata
 ├── provider.py   # AiMemoryProvider implementation
 ├── client.py     # AiMemoryClient HTTP wrapper
+├── spool.py      # On-disk spool for undelivered events
 ├── config.py     # Config schema + persistence
+├── cli.py        # `hermes ai-memory` subcommands
 └── README.md     # Plugin setup instructions
+```
 
 ## Docs
 Keep documentation updated whenever we have code changed by fixing bugs or adding features.
@@ -51,10 +55,6 @@ Keep documentation updated whenever we have code changed by fixing bugs or addin
 - [CHANGELOG.md](CHANGELOG.md) — version history
 
 ## Project info
-- **Version:** 0.1.0
+- **Version:** 0.3.0
 - **Branch:** main
 - **Remote:** https://github.com/MrLuciano/ai-memory-hermes-plugin.git
-
-
-
-```
