@@ -193,6 +193,10 @@ class AiMemoryClient:
         # grows with the distinct pages a process writes, which is small.
         self._page_locks: dict[tuple[str, str, str], threading.Lock] = {}
 
+    def close(self) -> None:
+        """Close the pooled HTTP connections. The client is unusable after."""
+        self._client.close()
+
     def last_failure(self) -> str:
         """Transport failure pausing this client, or ``""`` while it is healthy."""
         return self._last_failure if self._is_blocked() else ""

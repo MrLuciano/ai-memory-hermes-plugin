@@ -132,8 +132,9 @@ def test_handle_tool_call_returns_json_string(provider: AiMemoryProvider) -> Non
 
 
 def test_handle_tool_call_unknown(provider: AiMemoryProvider) -> None:
-    with pytest.raises(ValueError, match="Unknown tool"):
-        provider.handle_tool_call("unknown_tool", {})
+    result = json.loads(provider.handle_tool_call("unknown_tool", {}))
+    assert result["ok"] is False
+    assert "Unknown tool" in result["reason"]
 
 
 def test_system_prompt_block(provider: AiMemoryProvider) -> None:
@@ -973,4 +974,75 @@ def test_write_tool_allows_protected_paths_when_enabled(provider: AiMemoryProvid
         provider.handle_tool_call("ai_memory_write", {"path": "_rules/deploy", "body": "b"})
     )
     assert result["ok"] is True
+
+
+# --- Q5 / Q7 (#30): stale recall, client lifecycle ---
+
+
+def test_a_late_queued_recall_is_not_injected_a_turn_later(
+    provider: AiMemoryProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """q1's worker lands after prefetch(q2) searched for itself."""
+    spawned: list[Callable[[], None]] = []
+    monkeypatch.setattr(provider, "_spawn_worker", lambda fn, **kwargs: spawned.append(fn))
+    provider._client.search = MagicMock(
+        side_effect=lambda query, **kwargs: [{"path": f"{query}.md", "snippet": query}]
+    )
+    provider.queue_prefetch("q1")  # worker not run yet: slow
+    assert "q2.md" in provider.prefetch("q2")  # falls back to a synchronous search
+    spawned.pop()()  # q1's worker finally finishes
+    assert "q1.md" not in provider.prefetch("q3")
+
+
+def test_a_queued_recall_is_still_consumed_normally(
+    provider: AiMemoryProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spawned: list[Callable[[], None]] = []
+    monkeypatch.setattr(provider, "_spawn_worker", lambda fn, **kwargs: spawned.append(fn))
+    provider._client.search = MagicMock(
+        side_effect=lambda query, **kwargs: [{"path": f"{query}.md", "snippet": query}]
+    )
+    provider.queue_prefetch("q1")
+    spawned.pop()()
+    assert "q1.md" in provider.prefetch("q2")
+
+
+def test_an_injected_client_survives_initialize(config: AiMemoryConfig) -> None:
+    client = MagicMock()
+    client.consume_handoff.return_value = None
+    provider = AiMemoryProvider(config=config, client=client)
+    provider.initialize("session")
+    assert provider._client is client
+    provider.shutdown()
+    client.close.assert_not_called()  # the caller's to close
+
+
+def test_replaced_clients_are_closed_at_shutdown(
+    provider: AiMemoryProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import provider as provider_module
+
+    def fresh_client(config: AiMemoryConfig) -> MagicMock:
+        client = MagicMock()
+        client.consume_handoff.return_value = None
+        return client
+
+    monkeypatch.setattr(provider_module, "AiMemoryClient", fresh_client)
+    original = provider._client
+    original.close = MagicMock()
+    provider.initialize("one")
+    first = provider._client
+    provider.initialize("two")
+    second = provider._client
+    assert len({id(original), id(first), id(second)}) == 3
+    provider.shutdown()
+    original.close.assert_called_once()
+    first.close.assert_called_once()
+    second.close.assert_called_once()
+
+
+def test_initialize_after_shutdown_runs_workers_on_threads(provider: AiMemoryProvider) -> None:
+    provider.shutdown()
+    provider.initialize("again")
+    assert provider._shutting_down is False
 

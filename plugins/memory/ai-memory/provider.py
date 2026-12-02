@@ -169,6 +169,12 @@ class AiMemoryProvider(MemoryProvider):
             self._project_source,
         )
         self._client = client or AiMemoryClient(self._config)
+        # A client passed in by the caller is theirs: initialize() keeps it
+        # instead of silently building a new one from the config.
+        self._owns_client = client is None
+        # Clients replaced by a later initialize(). Background work may still
+        # be using one, so they are closed at shutdown, after the joins.
+        self._retired_clients: list[AiMemoryClient] = []
         self._lock = threading.RLock()
         self._mirror_locks: dict[str, threading.Lock] = {}
         self._generation = 0
@@ -191,6 +197,13 @@ class AiMemoryProvider(MemoryProvider):
         self._prefetch_latest: dict[
             tuple[str, str, str, str], tuple[str, list[dict[str, Any]]]
         ] = {}
+        # Per session+scope: the ticket of the newest queued recall, and the
+        # newest ticket a prefetch() has already moved past. A worker whose
+        # ticket is not newer than that finished too late: its query was
+        # superseded by a synchronous search, and its hits must not be
+        # injected a turn later.
+        self._prefetch_tickets: dict[tuple[str, str, str, str], int] = {}
+        self._prefetch_consumed: dict[tuple[str, str, str, str], int] = {}
         self._last_recall_count: int = 0
         # Previous-session handoff, fetched once per session in initialize()
         # and surfaced through system_prompt_block(). None = none pending.
@@ -239,6 +252,8 @@ class AiMemoryProvider(MemoryProvider):
             self._marker_mismatch = False
             self._prefetch_cache.clear()
             self._prefetch_latest.clear()
+            self._prefetch_tickets.clear()
+            self._prefetch_consumed.clear()
             self._last_recall_count = 0
             if self._configured_config is None:
                 self._configured_config = replace(self._config)
@@ -271,7 +286,12 @@ class AiMemoryProvider(MemoryProvider):
             self._warn_if_scope_moved(diagnostics)
             self._warn_if_marker_mismatch(diagnostics)
 
-            self._client = AiMemoryClient(self._config)
+            if self._owns_client:
+                self._retired_clients.append(self._client)
+                self._client = AiMemoryClient(self._config)
+            # A provider initialized again after shutdown() must run its
+            # background work on threads again, not inline.
+            self._shutting_down = False
             self._configure_spool(self._client)
             context = self._snapshot()
 
@@ -676,7 +696,12 @@ class AiMemoryProvider(MemoryProvider):
             return json.dumps(self._write(args))
         if tool_name == "ai_memory_status":
             return json.dumps(self._status())
-        raise ValueError(f"Unknown tool: {tool_name}")
+        # Every tool answers with a result, unknown ones included.
+        return json.dumps(
+            self._tool_failure(
+                f"Unknown tool: {tool_name}", retry=False, unavailable=False
+            )
+        )
 
     _BASE_PROMPT = "Long-term memory is backed by ai-memory wiki."
 
@@ -720,6 +745,9 @@ class AiMemoryProvider(MemoryProvider):
         context = self._snapshot(session_id)
         scope_key = context.cache_key(query)[:4]
         with self._lock:
+            # Every recall queued so far is settled by this call: consumed
+            # now, or superseded by the search below if it has not landed.
+            self._prefetch_consumed[scope_key] = self._prefetch_tickets.get(scope_key, 0)
             hits = self._prefetch_cache.pop(context.cache_key(query), None)
             latest = self._prefetch_latest.get(scope_key)
             if hits is None and latest is not None:
@@ -816,6 +844,11 @@ class AiMemoryProvider(MemoryProvider):
         context = self._snapshot(session_id)
         key = context.cache_key(query)
         scope_key = key[:4]
+        with self._lock:
+            ticket = self._prefetch_tickets.get(scope_key, 0) + 1
+            self._prefetch_tickets[scope_key] = ticket
+            while len(self._prefetch_tickets) > _PREFETCH_CACHE_MAX:
+                self._prefetch_tickets.pop(next(iter(self._prefetch_tickets)))
 
         def _do() -> None:
             try:
@@ -828,6 +861,8 @@ class AiMemoryProvider(MemoryProvider):
             with self._lock:
                 if context.generation != self._generation:
                     return
+                if ticket <= self._prefetch_consumed.get(scope_key, 0):
+                    return  # A later prefetch() already searched for itself.
                 self._prefetch_cache[key] = hits
                 self._prefetch_latest[scope_key] = (query, hits)
                 while len(self._prefetch_cache) > _PREFETCH_CACHE_MAX:
@@ -1110,6 +1145,8 @@ class AiMemoryProvider(MemoryProvider):
             self._generation += 1
             self._prefetch_cache.clear()
             self._prefetch_latest.clear()
+            self._prefetch_tickets.clear()
+            self._prefetch_consumed.clear()
             self._last_recall_count = 0
             if reset:
                 # A reset starts a clean context; the previous session's
@@ -1219,6 +1256,25 @@ class AiMemoryProvider(MemoryProvider):
                 worker.thread.join(timeout=min(worker.join_budget, remaining))
             except Exception:
                 log.debug("ai-memory worker join failed", exc_info=True)
+        self._close_clients()
+
+    def _close_clients(self) -> None:
+        """Close the HTTP connection pools this provider opened.
+
+        Replaced clients are closed here rather than when replaced, because a
+        background worker may still have been using one. A client the caller
+        injected is theirs to close.
+        """
+        with self._lock:
+            clients = self._retired_clients
+            self._retired_clients = []
+            if self._owns_client:
+                clients = [*clients, self._client]
+        for client in clients:
+            try:
+                client.close()
+            except Exception:
+                log.debug("ai-memory client close failed", exc_info=True)
 
     # The first key of a failed tool result. Hermes counts a provider result
     # as failed only when it starts with ``{"error"`` (or carries
@@ -1362,6 +1418,11 @@ class AiMemoryProvider(MemoryProvider):
             return self._tool_failure(
                 f"Invalid page path: {exc}", retry=False, unavailable=False
             )
+        body = args.get("body", "")
+        if not isinstance(body, str):
+            return self._tool_failure(
+                "Invalid body: it must be a string", retry=False, unavailable=False
+            )
         if not self._config.allow_protected_writes and path.lower().startswith(
             self._PROTECTED_PREFIXES
         ):
@@ -1378,7 +1439,7 @@ class AiMemoryProvider(MemoryProvider):
         try:
             result = context.client.write_page(
                 path=cleaned,
-                body=args.get("body", ""),
+                body=body,
                 tags=args.get("tags"),
                 workspace=context.workspace,
                 project=context.project,
@@ -1390,7 +1451,10 @@ class AiMemoryProvider(MemoryProvider):
             log.warning("ai-memory write failed (%s)", type(exc).__name__)
             return self._failure_from(exc, context.client)
         if not (result.get("ok", False) or result.get("page_id")):
-            return result
+            # The server answered, but did not confirm a stored page.
+            return self._tool_failure(
+                "ai-memory did not confirm the write", retry=True, unavailable=False
+            )
         # The client may have written a legacy page saved without ``.md``
         # instead of ``path``; report the page actually written. ``written``
         # is kept for callers of the original result shape.
@@ -1411,7 +1475,8 @@ class AiMemoryProvider(MemoryProvider):
         if refused is not None:
             return refused
         try:
-            return client.status()
+            status = client.status()
         except Exception as exc:
             log.warning("ai-memory status failed (%s)", type(exc).__name__)
             return self._failure_from(exc, client)
+        return {"ok": True, **status} if isinstance(status, dict) else {"ok": True}
