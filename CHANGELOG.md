@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `mirror_native_memory` selects which native memory stores are mirrored into the wiki: `both` (default), `memory`, `user` or `none`. `USER.md` holds personal, cross-project memory, and mirroring it into whichever project is active puts personal notes into a project wiki that may be shared with a team or a client, duplicating the entry across every project Hermes was in when it changed. Set `mirror_native_memory` to `memory` or `none` to keep personal notes out of project wikis. An unrecognised target is not mirrored.
+
 ## [0.2.2] — 2026-12-02
 
 ### Fixed

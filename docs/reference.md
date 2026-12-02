@@ -89,6 +89,7 @@ Legacy-generated default pairs are exempt from explicit file precedence only in 
 | `workspace` | no | no | `AI_MEMORY_WORKSPACE` | `""` (directory routing) |
 | `project` | no | no | `AI_MEMORY_PROJECT` | `""` (directory routing) |
 | `search_scope` | no | no | `AI_MEMORY_SEARCH_SCOPE` | `"project"` (new installs) |
+| `mirror_native_memory` | no | no | `AI_MEMORY_MIRROR_NATIVE_MEMORY` | `"both"` |
 
 **Env Only** fields are never written to `ai-memory.json`. They must be set via environment variables.
 
@@ -166,7 +167,7 @@ Implements `MemoryProvider` ABC in `provider.py`.
 - `recall_status() → RecallStatus | None` — hit count of the last `prefetch`, `None` when it injected nothing
 - `sync_turn(user, assistant, *, session_id="", **kwargs)` — background worker
 - `on_session_end(messages, **kwargs)` — background worker; sends the session id, never the transcript
-- `on_memory_write(action, target, content, metadata=None)` — mirrors `add` / `replace` asynchronously on a background worker; `remove` is skipped
+- `on_memory_write(action, target, content, metadata=None)` — mirrors `add` / `replace` asynchronously on a background worker; `remove` is skipped. `target` is the native store name (`memory` for `MEMORY.md`, `user` for `USER.md`); `mirror_native_memory` selects which stores are mirrored (`both` / `memory` / `user` / `none`), and an unrecognised target is not mirrored
 - `shutdown()` — joins this provider's tracked background workers under a bounded 5s deadline
 - `scope_diagnostics() → dict` — local, allowlisted snapshot: `cwd_received`, `cwd_source`, `cwd_normalized`, `search_scope`, `workspace`, `project`, `workspace_source`, `project_source`, `scope_known`, `writes_allowed`, `project_search_allowed`, `search_scope_fallback`
 

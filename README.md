@@ -7,7 +7,7 @@ Connects [Hermes Agent](https://github.com/NousResearch/hermes-agent) to [ai-mem
 - **Background prefetch** — each turn's recall search runs on a tracked background worker after the turn and is injected before the next one
 - **Turn capture** — background sync after each completed turn
 - **Session finalization** — `session-end` hook on conversation close (the session id only, never the transcript)
-- **Memory mirroring** — built-in `MEMORY.md` / `USER.md` writes (`add`, `replace`) mirrored to the ai-memory wiki asynchronously
+- **Memory mirroring** — built-in `MEMORY.md` / `USER.md` writes (`add`, `replace`) mirrored to the ai-memory wiki asynchronously, per store (`mirror_native_memory`)
 - **Hermes CLI integration** — `hermes memory setup` plus the plugin's own `hermes ai-memory status | config | config-set | link | update`
 - **Scope that matches the other agents** — explicit config, then the nearest `.ai-memory.toml`, then a project derived from the checkout's git remote (or directory name)
 - **Safe in non-primary runs** — cron/subagent providers neither write nor consume the single-use handoff
@@ -88,7 +88,8 @@ Written by `hermes memory setup` wizard. Only non-secret values are stored:
 ```json
 {
   "server_url": "http://127.0.0.1:49374",
-  "search_scope": "project"
+  "search_scope": "project",
+  "mirror_native_memory": "both"
 }
 ```
 

@@ -168,11 +168,26 @@ If a close is ever lost (server down at that moment), `ai-memory finalize-sessio
 
 ### Memory Mirroring (`on_memory_write`)
 
-When Hermes writes to built-in `MEMORY.md` or `USER.md`:
+When Hermes writes to a built-in native memory store — `MEMORY.md` (the project's) or `USER.md` (the cross-project user profile):
 
 1. Mirrors the write asynchronously on a background worker, so the caller's turn is not blocked
-2. Path: `hermes-memory/{target}.md`
+2. Path: `hermes-memory/{target}.md`, where `target` is `memory` or `user`
 3. Tags: `hermes`, `mirror`
+
+`mirror_native_memory` selects which stores are mirrored:
+
+| Value | Mirrored |
+|---|---|
+| `both` (default) | `MEMORY.md` and `USER.md` |
+| `memory` | `MEMORY.md` only |
+| `user` | `USER.md` only |
+| `none` | nothing |
+
+`USER.md` holds personal, cross-project memory. Mirroring it into whichever project is active puts personal notes into a project wiki that may be shared with a team or a client, and duplicates the entry across every project Hermes was in when it changed. Use `memory` or `none` to keep personal notes out of project wikis.
+
+```bash
+hermes ai-memory config-set mirror_native_memory memory
+```
 4. `add` and `replace` are mirrored — a `replace` keeps the superseded entry in the page under `## Substituído`. `remove` is skipped: the wiki keeps the page history rather than a tombstone.
 
 ## Using Tools

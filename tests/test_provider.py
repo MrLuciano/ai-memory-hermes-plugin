@@ -193,21 +193,21 @@ def test_on_session_end_absorbs_extra_kwargs(provider: AiMemoryProvider) -> None
 
 def test_on_memory_write_calls_client(provider: AiMemoryProvider) -> None:
     provider._client.write_page = MagicMock()
-    provider.on_memory_write("write", "notes/foo", "# content")
+    provider.on_memory_write("write", "memory", "# content")
     provider.shutdown()  # join the background mirror
     provider._client.write_page.assert_called_once()
 
 
 def test_on_memory_write_with_metadata(provider: AiMemoryProvider) -> None:
     provider._client.write_page = MagicMock()
-    provider.on_memory_write("write", "notes/foo", "# content", metadata={"tags": ["test"]})
+    provider.on_memory_write("write", "memory", "# content", metadata={"tags": ["test"]})
     provider.shutdown()
     provider._client.write_page.assert_called_once()
 
 
 def test_on_memory_write_skips_other_actions(provider: AiMemoryProvider) -> None:
     provider._client.write_page = MagicMock()
-    provider.on_memory_write("delete", "notes/foo", "# content")
+    provider.on_memory_write("delete", "memory", "# content")
     provider._client.write_page.assert_not_called()
 
 
@@ -573,3 +573,62 @@ def test_next_turn_consumes_queued_recall_even_when_its_query_differs(
     result = provider.prefetch("a different second turn", session_id="sess-9")
     assert "queued body" in result
     provider._search.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "mode,mirrors_memory,mirrors_user",
+    [
+        ("both", True, True),
+        ("memory", True, False),
+        ("user", False, True),
+        ("none", False, False),
+    ],
+)
+def test_mirror_native_memory_selects_which_stores_are_mirrored(
+    provider: AiMemoryProvider,
+    mode: str,
+    mirrors_memory: bool,
+    mirrors_user: bool,
+) -> None:
+    """mirror_native_memory selects the native stores mirrored into the wiki.
+
+    USER.md holds personal, cross-project memory; mirroring it into whichever
+    project is active puts personal notes into a project wiki that may be
+    shared with a team or a client.
+    """
+    provider._config.mirror_native_memory = mode
+    provider._client.write_page = MagicMock()
+
+    provider.on_memory_write("add", "memory", "# project note")
+    provider.shutdown()
+    assert provider._client.write_page.called is mirrors_memory
+
+    provider._client.write_page.reset_mock()
+    provider.on_memory_write("add", "user", "# personal note")
+    provider.shutdown()
+    assert provider._client.write_page.called is mirrors_user
+
+
+def test_unknown_mirror_target_is_not_mirrored(provider: AiMemoryProvider) -> None:
+    """An unrecognised target is not mirrored: its placement would be a guess."""
+    provider._client.write_page = MagicMock()
+    provider.on_memory_write("add", "notes/foo", "# content")
+    provider.shutdown()
+    provider._client.write_page.assert_not_called()
+
+
+def test_mirror_native_memory_rejects_an_unknown_mode(tmp_path: Path) -> None:
+    from config import save_config
+
+    with pytest.raises(ValueError, match="mirror_native_memory"):
+        save_config({"mirror_native_memory": "sometimes"}, str(tmp_path))
+
+
+def test_mirror_native_memory_is_read_from_the_config_file(tmp_path: Path) -> None:
+    from config import load_config, save_config
+
+    save_config({"mirror_native_memory": "user"}, str(tmp_path))
+    assert load_config(str(tmp_path)).mirror_native_memory == "user"
+    # An absent key keeps the default.
+    (tmp_path / "ai-memory.json").write_text("{}")
+    assert load_config(str(tmp_path)).mirror_native_memory == "both"

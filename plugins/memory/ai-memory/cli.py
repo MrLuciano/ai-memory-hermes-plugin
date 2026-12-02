@@ -98,6 +98,7 @@ def cmd_config(args: argparse.Namespace) -> None:
     print(f"  workspace:  {config.workspace}")
     print(f"  project:    {config.project}")
     print(f"  search_scope: {config.search_scope}")
+    print(f"  mirror_native_memory: {config.mirror_native_memory}")
     if config.search_scope == "global":
         print("")
         print("  NOTE: search_scope is 'global', so recall searches EVERY project on")
