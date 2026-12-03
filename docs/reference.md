@@ -61,7 +61,7 @@ A path must be absolute and existing. An invalid `AI_MEMORY_CWD` fails closed ra
 
 **Marker walk rules:**
 
-- The walk boundary is `$HOME` when the directory is inside it. Outside `$HOME` it stops at the nearest checkout root (a directory containing `.git`, file or directory, including worktrees/submodules); a non-git directory outside `$HOME` checks only itself.
+- The walk boundary is `$HOME` when the directory is inside it. Outside `$HOME` it stops at the nearest real checkout root: a `.git` directory that holds `HEAD`, or a `.git` file that is a `gitdir:` pointer (worktrees/submodules). A `.git` entry git itself refuses — a failed `git init` left behind, an interrupted clone — is not a checkout. A directory outside `$HOME` in no checkout checks only itself.
 - The boundary is the first marker that declares **more than `[capture]`**, matching upstream's `declares_more_than_capture`. A `[briefing]`-only or otherwise settings-bearing marker is a boundary, so an outer marker's project does not leak through.
 - A capture-only marker is transparent. A routes-only marker is also transparent: routes are not settings.
 - Markers are read as UTF-8 with an optional BOM; a leading BOM does not hide `workspace`/`project`.
