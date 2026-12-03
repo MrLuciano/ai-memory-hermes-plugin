@@ -327,6 +327,7 @@ def test_marker_routing_from_a_subdirectory(tmp_path: Path) -> None:
     sub = repo / "src" / "pkg"
     sub.mkdir(parents=True)
     (repo / ".git").mkdir()
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     (repo / ".ai-memory.toml").write_text(
         'project = "demo"\nproject_strategy = "fixed"\n'
         "[handoff]\ndeliver_on_session_start = false\n"

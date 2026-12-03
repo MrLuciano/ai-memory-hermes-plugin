@@ -167,6 +167,7 @@ def monorepo(tmp_path: Path) -> Path:
     (root / "src").mkdir()
     # tmp_path is outside $HOME; this checkout root is the walk boundary.
     (root / ".git").mkdir()
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     (root / ".ai-memory.toml").write_text(
         'workspace = "imperio"\nproject = "imperio_2026"\n'
     )
@@ -428,6 +429,7 @@ def test_failed_reinitialize_cannot_write_to_previous_project(
 def _git_checkout(root: Path, remote: str) -> Path:
     """A checkout with a git remote, so the project is derived from it."""
     (root / ".git").mkdir(parents=True)
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     (root / ".git" / "config").write_text(
         f'[remote "origin"]\n\turl = {remote}\n'
     )
@@ -638,6 +640,7 @@ def test_marker_project_outranks_derivation(
     nested = root / "src"
     nested.mkdir(parents=True)
     (root / ".git").mkdir()
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     (root / ".ai-memory.toml").write_text('workspace = "ws"\nproject = "pinned"\n')
 
     provider, _ = http_provider

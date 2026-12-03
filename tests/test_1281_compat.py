@@ -387,6 +387,7 @@ def test_marker_scope_beats_the_hermes_workspace_literal(
     same repository writes to, which is what broke cross-agent handoff.
     """
     (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     (tmp_path / ".ai-memory.toml").write_text('workspace = "default"\nproject = "Caminhar"\n')
     checkout = tmp_path / "app"
     checkout.mkdir()
