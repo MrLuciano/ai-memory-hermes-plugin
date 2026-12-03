@@ -221,15 +221,77 @@ def test_two_events_get_different_ingest_keys(tmp_path: Path) -> None:
     assert len(keys) == 2
 
 
+def _spooled_keys(spool_dir: Path) -> list[str]:
+    keys = []
+    for path in sorted(spool_dir.glob("*.json")):
+        entry = json.loads(path.read_text())
+        keys.append(entry["url"].split("ingest_key=")[1].split("&")[0])
+    return keys
+
+
+def test_a_new_client_does_not_repeat_an_earlier_key(tmp_path: Path) -> None:
+    """A session resumed in a new process must not reuse a key.
+
+    The server keeps ingest keys for 30 days (ops.rs:3969), so a key
+    derived from the session and a per-client counter made a resumed
+    session's first prompt look like a replay of the original's.
+    """
+    import spool
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    keys: list[str] = []
+    for index in range(2):
+        spool_dir = spool.spool_dir(str(tmp_path / f"home{index}"))
+        client = AiMemoryClient(AiMemoryConfig(server_url="http://x:49374"))
+        client._transport = httpx.MockTransport(handler)
+        client._spool_dir = spool_dir
+        client.send_hook("user-prompt-submit", "s1", {"prompt": "same"})
+        keys.extend(_spooled_keys(spool_dir))
+    assert len(keys) == 2
+    assert keys[0] != keys[1]
+
+
+def test_a_replayed_event_keeps_its_key(tmp_path: Path) -> None:
+    """The drain re-sends the spooled URL, so the key does not change."""
+    import spool
+
+    spool_dir = spool.spool_dir(str(tmp_path))
+    batches: list[dict[str, object]] = []
+    state = {"fail": True}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/hook":
+            if state["fail"]:
+                raise httpx.ConnectError("refused")
+            return httpx.Response(202, text="queued")
+        batches.append(json.loads(request.content))
+        return httpx.Response(200, json={"accepted": 0, "results": []})
+
+    client = AiMemoryClient(AiMemoryConfig(server_url="http://x:49374"))
+    client._transport = httpx.MockTransport(handler)
+    client._spool_dir = spool_dir
+    client.send_hook("user-prompt-submit", "s1", {"prompt": "one"})
+    spooled = _spooled_keys(spool_dir)
+    assert len(spooled) == 1
+    state["fail"] = False
+    client.send_hook("user-prompt-submit", "s1", {"prompt": "two"})
+    assert batches, "no batch was posted"
+    sent = json.dumps(batches)
+    assert spooled[0] in sent
+
+
 # --- E: the marker's routing params are forwarded ---
 
 
 def test_marker_routing_reads_the_delivery_flags(tmp_path: Path) -> None:
     """The delivery flags are section-scoped, as upstream reads them.
 
-    The handoff flag is looked for OUTSIDE [handoff] (so a [recovery] block
-    cannot disable handoffs) and the recovery flag INSIDE [recovery] (so only
-    a [recovery] block can disable recovery).
+    The handoff flag is looked for everywhere OUTSIDE [recovery]
+    (hook_capture.rs:850-854), so a [recovery] block cannot disable
+    handoffs; the recovery flag is read INSIDE [recovery], so only a
+    [recovery] block can disable recovery.
     """
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -238,8 +300,42 @@ def test_marker_routing_reads_the_delivery_flags(tmp_path: Path) -> None:
     )
     routing = marker_routing(str(repo))
     assert routing["recovery"] == "0"
-    # The same key outside [recovery] is what the handoff flag reads.
+    # A [recovery] block alone says nothing about handoffs.
+    assert "handoff" not in routing
+
+
+def test_marker_routing_reads_the_handoff_section(tmp_path: Path) -> None:
+    """``[handoff] deliver_on_session_start = false`` turns handoffs off."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".ai-memory.toml").write_text(
+        "[handoff]\ndeliver_on_session_start = false\n"
+        "[recovery]\ndeliver_on_session_start = true\n"
+    )
+    routing = marker_routing(str(repo))
     assert routing["handoff"] == "0"
+    assert routing["recovery"] == "1"
+
+
+def test_marker_routing_from_a_subdirectory(tmp_path: Path) -> None:
+    """Routing comes from the marker the walk found, not from ``cwd``.
+
+    A capture-only marker in the subdirectory is transparent to the walk, so
+    the repository root's settings still apply there.
+    """
+    repo = tmp_path / "repo"
+    sub = repo / "src" / "pkg"
+    sub.mkdir(parents=True)
+    (repo / ".git").mkdir()
+    (repo / ".ai-memory.toml").write_text(
+        'project = "demo"\nproject_strategy = "fixed"\n'
+        "[handoff]\ndeliver_on_session_start = false\n"
+    )
+    (sub / ".ai-memory.toml").write_text("[capture]\n")
+    at_root = marker_routing(str(repo))
+    assert at_root["project_strategy"] == "fixed"
+    assert at_root["handoff"] == "0"
+    assert marker_routing(str(sub)) == at_root
 
 
 def test_marker_routing_does_not_forward_a_falsy_briefing(tmp_path: Path) -> None:

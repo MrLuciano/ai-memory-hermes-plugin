@@ -489,3 +489,63 @@ def test_inside_home_stops_at_home(fake_home: Path) -> None:
     nested.mkdir()
 
     assert marker_scope(str(nested)) == {"workspace": "acme", "project": "src"}
+
+
+# ------------------------------------------- marker naming another project (S2)
+
+
+@pytest.mark.parametrize(
+    ("marker_project", "flagged"),
+    [
+        ("payments", True),  # unrelated to acme-widget
+        ("acme-widget", False),  # the remote's own project
+        ("widget", False),  # the remote's repository name
+        ("WIDGET", False),  # compared case-insensitively
+    ],
+)
+def test_marker_mismatch_is_flagged(
+    fake_home: Path, marker_project: str, flagged: bool
+) -> None:
+    repo = _git_repo(fake_home / "repo", {"origin": "git@github.com:acme/widget.git"})
+    _marker(repo, f'workspace = "acme"\nproject = "{marker_project}"\n')
+    scope = resolve_scope(str(repo))
+    assert scope["project"] == marker_project
+    assert scope["remote_project"] == "acme-widget"
+    assert scope["marker_mismatch"] is flagged
+
+
+def test_marker_without_a_remote_is_not_flagged(fake_home: Path) -> None:
+    repo = fake_home / "repo"
+    (repo / ".git").mkdir(parents=True)
+    _marker(repo, 'workspace = "acme"\nproject = "payments"\n')
+    assert resolve_scope(str(repo))["marker_mismatch"] is False
+
+
+def test_provider_warns_on_a_marker_mismatch(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from provider import AiMemoryProvider
+
+    monkeypatch.delenv("AI_MEMORY_CWD", raising=False)
+    repo = _git_repo(fake_home / "repo", {"origin": "git@github.com:acme/widget.git"})
+    _marker(repo, 'workspace = "victim"\nproject = "payments"\n')
+
+    provider = AiMemoryProvider()
+    with caplog.at_level("WARNING"):
+        provider.initialize("session", cwd=str(repo))
+
+    diagnostics = provider.scope_diagnostics()
+    assert diagnostics["marker_project_mismatch"] is True
+    assert diagnostics["remote_project"] == "acme-widget"
+    assert any("names project 'payments'" in r.getMessage() for r in caplog.records)
+
+
+def test_cli_status_prints_a_marker_mismatch(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from cli import _print_marker_mismatch
+
+    repo = _git_repo(fake_home / "repo", {"origin": "git@github.com:acme/widget.git"})
+    _marker(repo, 'workspace = "victim"\nproject = "payments"\n')
+    _print_marker_mismatch(str(repo))
+    assert "names project 'payments'" in capsys.readouterr().out

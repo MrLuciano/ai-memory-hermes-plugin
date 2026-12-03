@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import os
 import shutil
 import sys
@@ -16,15 +17,21 @@ from pathlib import Path
 # sys.path as a bare `cli` import.
 try:
     from .client import AiMemoryClient
-    from .config import _secret_keys, load_config, save_config
+    from .config import _secret_keys, load_config, resolve_scope, save_config
 except ImportError:  # pragma: no cover - exercised by the standalone path
     from client import AiMemoryClient  # type: ignore[no-redef]
-    from config import _secret_keys, load_config, save_config  # type: ignore[no-redef]
+    from config import (  # type: ignore[no-redef]
+        _secret_keys,
+        load_config,
+        resolve_scope,
+        save_config,
+    )
 
 PLUGIN_DIR = Path(__file__).resolve().parent
-REPO_TARBALL_URL = (
-    "https://github.com/MrLuciano/ai-memory-hermes-plugin/archive/refs/heads/main.zip"
-)
+# Updates come from a GitHub release, verified against its SHA256SUMS, not
+# from the main branch. The release workflow publishes both assets.
+REPO_RELEASES = "https://github.com/MrLuciano/ai-memory-hermes-plugin/releases"
+RELEASE_ZIP = "ai-memory-hermes-plugin.zip"
 
 
 def _hermes_home(args: argparse.Namespace) -> str:
@@ -78,7 +85,19 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     p = subparsers.add_parser("link", help="Link plugin into Hermes plugin directory")
     p.set_defaults(func=cmd_link)
 
-    p = subparsers.add_parser("update", help="Update the ai-memory plugin from GitHub")
+    p = subparsers.add_parser(
+        "update", help="Update the ai-memory plugin from a verified GitHub release"
+    )
+    p.add_argument(
+        "--ref",
+        default=None,
+        help="Release tag to install (default: AI_MEMORY_PLUGIN_REF, else the latest)",
+    )
+    p.add_argument(
+        "--insecure-skip-verify",
+        action="store_true",
+        help="Allow a REPO_TARBALL_URL override without REPO_SHA256",
+    )
     p.set_defaults(func=cmd_update)
 
 
@@ -96,6 +115,19 @@ def cmd_status(args: argparse.Namespace) -> None:
         print(f"  Observations: {counts.get('observations', '?')}")
     except Exception as e:
         print(f"ai-memory server: unreachable ({e})")
+    _print_marker_mismatch(os.getcwd())
+
+
+def _print_marker_mismatch(cwd: str) -> None:
+    """Flag a ``.ai-memory.toml`` naming a project unrelated to the remote."""
+    scope = resolve_scope(cwd)
+    if not scope.get("marker_mismatch"):
+        return
+    print("")
+    print(f"  WARNING:     .ai-memory.toml names project {scope.get('project')!r},")
+    print(f"               but this checkout's remote derives {scope.get('remote_project')!r}.")
+    print("               If you did not write that marker, check it before trusting")
+    print("               recall and writes in this directory.")
 
 
 def cmd_config(args: argparse.Namespace) -> None:
@@ -131,8 +163,10 @@ def cmd_config_set(args: argparse.Namespace) -> None:
 
     if key in secrets:
         env_var = secrets[key]
+        # The value is not echoed: terminal scrollback and CI logs keep it.
+        del value
         print(f"NOT WRITTEN TO DISK: {key} is a secret — use an environment variable:")
-        print(f"  export {env_var}='{value}'")
+        print(f"  export {env_var}='<your {key}>'")
         print("Add it to your shell profile or systemd environment for persistence.")
         return
 
@@ -175,7 +209,7 @@ def cmd_update(args: argparse.Namespace) -> None:
     print("")
 
     if not plugin_dir.exists():
-        print("ERROR: plugin not installed at {plugin_dir}")
+        print(f"ERROR: plugin not installed at {plugin_dir}")
         print("Run the install script first.")
         return
 
@@ -185,7 +219,7 @@ def cmd_update(args: argparse.Namespace) -> None:
     if wrong_plugin_dir.exists():
         print("")
         print(f"  WARNING:     found {wrong_plugin_dir}")
-        print("               User-installed memory providers belong in {plugin_dir},")
+        print(f"               User-installed memory providers belong in {plugin_dir},")
         print("               not in plugins/memory/. Remove the nested path.")
 
     update_from_local = os.environ.get("UPDATE_FROM_LOCAL", "false").lower() == "true"
@@ -193,35 +227,158 @@ def cmd_update(args: argparse.Namespace) -> None:
     # Resolve source. The CLI update defaults to GitHub; UPDATE_FROM_LOCAL=true
     # is only safe for non-symlink installs (otherwise PLUGIN_DIR points to the
     # local repo itself and we would copy it onto itself).
-    plugin_src: Path
     tmp_dir: Path | None = None
-    if update_from_local and not _is_symlink_or_junction(plugin_dir):
-        plugin_src = PLUGIN_DIR
-        print(f"  Source:      {plugin_src} (local repo)")
-    else:
-        if update_from_local and _is_symlink_or_junction(plugin_dir):
-            print(
-                "  NOTE:        UPDATE_FROM_LOCAL=true ignored for "
-                "symlink/junction install; using GitHub"
+    try:
+        if update_from_local and not _is_symlink_or_junction(plugin_dir):
+            plugin_src = PLUGIN_DIR
+            print(f"  Source:      {plugin_src} (local repo)")
+        else:
+            if update_from_local and _is_symlink_or_junction(plugin_dir):
+                print(
+                    "  NOTE:        UPDATE_FROM_LOCAL=true ignored for "
+                    "symlink/junction install; using GitHub"
+                )
+            tmp_dir = Path(tempfile.mkdtemp())
+            downloaded = _download_plugin_source(
+                tmp_dir,
+                ref=getattr(args, "ref", None)
+                or os.environ.get("AI_MEMORY_PLUGIN_REF", "")
+                or "latest",
+                insecure=bool(getattr(args, "insecure_skip_verify", False)),
             )
-        repo_url = os.environ.get("REPO_TARBALL_URL", REPO_TARBALL_URL)
-        tmp_dir = Path(tempfile.mkdtemp())
-        tarball = tmp_dir / "repo.zip"
-        print(f"  Source:      {repo_url} (downloading...)")
-        try:
-            urllib.request.urlretrieve(repo_url, tarball)
-        except Exception as e:
-            print(f"ERROR: failed to download update: {e}")
+            if downloaded is None:
+                return
+            plugin_src = downloaded
+        backup_dir = _install_update(plugin_src, plugin_dir, config_file, backup_root)
+    finally:
+        # The download is removed on every path out, a failed one included.
+        if tmp_dir:
             shutil.rmtree(tmp_dir, ignore_errors=True)
-            return
-        with zipfile.ZipFile(tarball, "r") as zf:
-            zf.extractall(tmp_dir)
-        plugin_src = tmp_dir / "ai-memory-hermes-plugin-main" / "plugins" / "memory" / "ai-memory"
-        if not (plugin_src / "__init__.py").exists():
-            print(f"ERROR: downloaded plugin source not found at {plugin_src}")
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-            return
+            print("  Cleanup:     removed temporary download")
 
+    # List backups
+    print("")
+    print("  Backups:")
+    if backup_root.exists():
+        backups = sorted(backup_root.glob("ai-memory.bak.*"))
+        for backup in backups:
+            print(f"    - {backup}")
+
+    # Verify update
+    if not (plugin_dir / "__init__.py").exists():
+        print("")
+        print(f"ERROR: update verification failed — {plugin_dir}/__init__.py is missing.")
+        print(f"             Restore from backup: {backup_dir}")
+        return
+
+    print("")
+    print("==> Done. Restart Hermes for the update to take effect.")
+
+
+def _release_url(ref: str, name: str) -> str:
+    """URL of release asset *name*: the latest release, or tag *ref*."""
+    if ref == "latest":
+        return f"{REPO_RELEASES}/latest/download/{name}"
+    return f"{REPO_RELEASES}/download/{ref}/{name}"
+
+
+def _checksum_for(sums: str, name: str) -> str:
+    """The sha256 ``SHA256SUMS`` lists for *name* (``sha256sum`` format), or ``""``."""
+    for line in sums.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].lstrip("*") == name:
+            return parts[0].lower()
+    return ""
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 16), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _download_plugin_source(
+    tmp_dir: Path, *, ref: str = "latest", insecure: bool = False
+) -> Path | None:
+    """Download, verify and unpack the plugin into *tmp_dir*; ``None`` on failure.
+
+    The archive is a GitHub release asset checked against the release's
+    ``SHA256SUMS`` before it is unpacked. ``REPO_TARBALL_URL`` may point
+    elsewhere, but only over https and with ``REPO_SHA256`` (or *insecure*).
+    The checksum proves the download is what the release published; it
+    cannot protect against a compromised repository account.
+    """
+    override = os.environ.get("REPO_TARBALL_URL", "").strip()
+    if override:
+        if not override.lower().startswith("https://"):
+            print("ERROR: REPO_TARBALL_URL must be an https:// URL.")
+            return None
+        url = override
+        expected = os.environ.get("REPO_SHA256", "").strip().lower()
+        if not expected and not insecure:
+            print("ERROR: REPO_TARBALL_URL needs REPO_SHA256=<sha256 of the archive>,")
+            print("       or --insecure-skip-verify to install it unchecked.")
+            return None
+    else:
+        url = _release_url(ref, RELEASE_ZIP)
+        sums_file = tmp_dir / "SHA256SUMS"
+        try:
+            urllib.request.urlretrieve(_release_url(ref, "SHA256SUMS"), sums_file)
+            expected = _checksum_for(
+                sums_file.read_text(encoding="utf-8", errors="replace"), RELEASE_ZIP
+            )
+        except Exception as e:
+            print(f"ERROR: failed to download update: could not fetch SHA256SUMS ({e})")
+            return None
+        if not expected:
+            print(f"ERROR: SHA256SUMS lists no checksum for {RELEASE_ZIP}.")
+            return None
+
+    archive = tmp_dir / "plugin.zip"
+    print(f"  Source:      {url} (downloading...)")
+    try:
+        urllib.request.urlretrieve(url, archive)
+    except Exception as e:
+        print(f"ERROR: failed to download update: {e}")
+        return None
+    if expected:
+        actual = _sha256_file(archive)
+        if actual != expected:
+            print(f"ERROR: checksum mismatch for {url}")
+            print(f"       expected {expected}")
+            print(f"       got      {actual}")
+            return None
+        print(f"  Verified:    sha256 {actual}")
+    else:
+        print("  WARNING:     installing an UNVERIFIED archive (--insecure-skip-verify).")
+
+    extract_dir = tmp_dir / "src"
+    try:
+        with zipfile.ZipFile(archive, "r") as zf:
+            zf.extractall(extract_dir)
+    except (zipfile.BadZipFile, OSError) as e:
+        print(f"ERROR: the downloaded update is not a valid zip archive: {e}")
+        return None
+    # The archive holds one top-level folder (``ai-memory-hermes-plugin/`` for
+    # a release asset, ``<repo>-<ref>/`` for a GitHub source archive).
+    roots = [p for p in extract_dir.iterdir() if p.is_dir()] if extract_dir.is_dir() else []
+    root = roots[0] if len(roots) == 1 else extract_dir
+    plugin_src = root / "plugins" / "memory" / "ai-memory"
+    if not (plugin_src / "__init__.py").exists():
+        print(f"ERROR: downloaded plugin source not found at {plugin_src}")
+        return None
+    return plugin_src
+
+
+def _install_update(
+    plugin_src: Path, plugin_dir: Path, config_file: Path, backup_root: Path
+) -> Path:
+    """Back up the current install, copy *plugin_src* over it, keep the config.
+
+    Returns the backup directory.
+    """
     print(f"  Target:      {plugin_dir}")
 
     # Backup current install outside plugins/ so Hermes does not discover it
@@ -261,34 +418,12 @@ def cmd_update(args: argparse.Namespace) -> None:
     else:
         default_config = {
             "server_url": "http://127.0.0.1:49374",
-            "search_scope": "global",
+            "search_scope": "project",
         }
         config_body = ",\n".join(f'  "{k}": "{v}"' for k, v in default_config.items())
         config_file.write_text("{\n" + config_body + "\n}\n")
         print(f"  Config:      {config_file} (created)")
-
-    # Cleanup temp download
-    if tmp_dir:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-        print("  Cleanup:     removed temporary download")
-
-    # List backups
-    print("")
-    print("  Backups:")
-    if backup_root.exists():
-        backups = sorted(backup_root.glob("ai-memory.bak.*"))
-        for backup in backups:
-            print(f"    - {backup}")
-
-    # Verify update
-    if not (plugin_dir / "__init__.py").exists():
-        print("")
-        print(f"ERROR: update verification failed — {plugin_dir}/__init__.py is missing.")
-        print(f"             Restore from backup: {backup_dir}")
-        return
-
-    print("")
-    print("==> Done. Restart Hermes for the update to take effect.")
+    return backup_dir
 
 
 def _is_symlink_or_junction(path: Path) -> bool:

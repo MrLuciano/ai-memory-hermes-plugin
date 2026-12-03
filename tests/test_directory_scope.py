@@ -207,6 +207,9 @@ def test_nearest_toml_routes_search_writes_handoff_and_hooks(
         "q": "private", "limit": "5", "workspace": workspace, "project": project,
     }
     provider._write({"path": "note.md", "body": "test"})
+    # The mirror copies the profile's native store file.
+    (home / "memories").mkdir(parents=True, exist_ok=True)
+    (home / "memories" / "MEMORY.md").write_text("test", encoding="utf-8")
     provider.on_memory_write("add", "memory", "test")
     # The mirror is now background work (D4), so drain it before inspecting the
     # two synchronous write-page requests.

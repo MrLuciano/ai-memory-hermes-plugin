@@ -163,7 +163,7 @@ def test_client_send_hook_does_not_raise(client: AiMemoryClient) -> None:
 
 
 def test_client_fetch_handoff_returns_summary(client: AiMemoryClient) -> None:
-    # ai-memory 3.x (verified against 3.2.0) serves the handoff as markdown.
+    # ai-memory 3.x (verified against 3.6.7) serves the handoff as markdown.
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, text="  Continue working on X  ")
 
@@ -582,6 +582,22 @@ def test_a_pin_declared_in_the_body_frontmatter_is_sent() -> None:
     assert wiki.writes[0]["pinned"] is True
 
 
+def test_a_body_pin_is_ignored_when_not_honoured() -> None:
+    """The model's tool write cannot pin a page through its body (#30)."""
+    wiki = _FakeWiki()
+    body = "---\ntitle: Rule\npinned: true\n---\n# Rule\n"
+    _wiki_client(wiki).write_page("x", body, workspace="w", project="p", honour_body_pin=False)
+    assert "pinned" not in wiki.writes[0]
+
+
+def test_a_live_pin_survives_when_the_body_pin_is_not_honoured() -> None:
+    wiki = _FakeWiki(_page("old body", pinned=True))
+    _wiki_client(wiki).write_page(
+        "x", "new body", workspace="w", project="p", honour_body_pin=False
+    )
+    assert wiki.writes[0]["pinned"] is True
+
+
 @pytest.mark.parametrize(
     "body",
     [
@@ -974,3 +990,34 @@ def test_the_default_keeps_the_live_pin() -> None:
     wiki = _FakeWiki(_page("old", pinned=True))
     _wiki_client(wiki).write_page("x", "new", workspace="w", project="p")
     assert wiki.writes[0]["pinned"] is True
+
+
+# --- S7 (#30): a token over plain http to a remote host ---
+
+
+@pytest.mark.parametrize(
+    ("url", "warned"),
+    [
+        ("http://memory.example.com:49374", True),
+        ("http://10.0.0.5:49374", True),
+        ("http://127.0.0.1:49374", False),
+        ("http://localhost:49374", False),
+        ("http://[::1]:49374", False),
+        ("https://memory.example.com", False),
+    ],
+)
+def test_a_cleartext_token_to_a_remote_host_is_warned(
+    caplog: pytest.LogCaptureFixture, url: str, warned: bool
+) -> None:
+    with caplog.at_level("WARNING"):
+        AiMemoryClient(AiMemoryConfig(server_url=url, auth_token="t0ken"))
+    messages = [r.getMessage() for r in caplog.records if "unencrypted" in r.getMessage()]
+    assert bool(messages) is warned
+    assert all("t0ken" not in m for m in messages)
+
+
+def test_no_warning_without_a_token(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level("WARNING"):
+        AiMemoryClient(AiMemoryConfig(server_url="http://memory.example.com"))
+    assert not [r for r in caplog.records if "unencrypted" in r.getMessage()]
+

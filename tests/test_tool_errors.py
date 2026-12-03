@@ -198,4 +198,48 @@ def test_a_healthy_server_still_answers_normally() -> None:
         "ok": True, "results": [{"path": "a.md", "snippet": "s"}],
     }
     assert _call(provider, "ai_memory_write")[1]["path"] == "notes/plan.md"
-    assert _call(provider, "ai_memory_status")[1] == {"version": "3.6.7"}
+    assert _call(provider, "ai_memory_status")[1] == {"ok": True, "version": "3.6.7"}
+
+
+# --- Q9 (#30): every tool answers with the result shape ---
+
+
+def test_an_unknown_tool_returns_a_failure_result() -> None:
+    provider, _ = _provider(lambda request: httpx.Response(200, json={}))
+    result = json.loads(provider.handle_tool_call("ai_memory_nope", {}))
+    assert next(iter(result)) == "error"
+    assert result["ok"] is False
+    assert result["retry"] is False
+    assert result["unavailable"] is False
+
+
+def test_an_unconfirmed_write_is_a_failure_result() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/admin/read-page":
+            return httpx.Response(404, json={"error": "missing"})
+        return httpx.Response(200, json={"status": "queued"})
+
+    provider, _ = _provider(handler)
+    result = json.loads(
+        provider.handle_tool_call("ai_memory_write", {"path": "notes/x", "body": "b"})
+    )
+    assert next(iter(result)) == "error"
+    assert result["ok"] is False
+    assert result["unavailable"] is False
+
+
+def test_a_non_string_body_is_refused_without_a_request() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"page_id": "p1"})
+
+    provider, _ = _provider(handler)
+    result = json.loads(
+        provider.handle_tool_call("ai_memory_write", {"path": "notes/x", "body": {"a": 1}})
+    )
+    assert result["ok"] is False
+    assert result["retry"] is False
+    assert requests == []
+

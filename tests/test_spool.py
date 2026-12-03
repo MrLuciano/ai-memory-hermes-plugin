@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -262,13 +265,13 @@ def test_enqueue_survives_a_failed_cleanup(
 ) -> None:
     sd = spool.spool_dir(str(tmp_path))
 
-    def fail_replace(self: Path, target: object) -> Path:
+    def fail_replace(src: object, dst: object) -> None:
         raise OSError("rename refused")
 
     def fail_unlink(self: Path, missing_ok: bool = False) -> None:
         raise OSError("unlink refused")
 
-    monkeypatch.setattr(Path, "replace", fail_replace)
+    monkeypatch.setattr(spool.os, "replace", fail_replace)
     monkeypatch.setattr(Path, "unlink", fail_unlink)
     assert spool.enqueue(sd, "http://x/hook?event=e", {"b": 1}) is False
 
@@ -452,3 +455,94 @@ def test_an_event_spooled_while_paused_is_drained_once_the_server_answers(
     assert len(batches) == 1
     assert "event=pre-compact" in str(batches[0][0]["url"])
     assert list(spool.spool_dir(str(tmp_path)).glob("*.json")) == []
+
+
+# --- S6 / Q6 (#30): private files, unique names, one drain at a time ---
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+def test_spool_files_are_private(tmp_path: Path) -> None:
+    sd = spool.spool_dir(str(tmp_path))
+    assert spool.enqueue(sd, "http://x/hook?event=e", {"prompt": "secret"})
+    (path,) = spool.pending(sd)
+    assert stat.S_IMODE(sd.stat().st_mode) == 0o700
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+def test_an_existing_spool_directory_is_tightened(tmp_path: Path) -> None:
+    sd = spool.spool_dir(str(tmp_path))
+    sd.mkdir(mode=0o755)
+    os.chmod(sd, 0o755)
+    assert spool.enqueue(sd, "http://x/hook?event=e", {"b": 1})
+    assert stat.S_IMODE(sd.stat().st_mode) == 0o700
+
+
+def test_concurrent_enqueues_lose_nothing(tmp_path: Path) -> None:
+    sd = spool.spool_dir(str(tmp_path))
+    start = threading.Barrier(50)
+
+    def spool_one(index: int) -> None:
+        start.wait()
+        spool.enqueue(sd, f"http://x/hook?event=e{index}", {"i": index})
+
+    threads = [threading.Thread(target=spool_one, args=(i,)) for i in range(50)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(spool.pending(sd)) == 50
+
+
+def test_two_processes_never_share_a_spool_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two processes on one profile, same millisecond, same sequence number."""
+    sd = spool.spool_dir(str(tmp_path))
+    monkeypatch.setattr(spool.time, "time", lambda: 1_700_000_000.0)
+    for pid in (1111, 2222):
+        monkeypatch.setattr(spool, "_SEQ", 0)
+        monkeypatch.setattr(spool.os, "getpid", lambda pid=pid: pid)
+        assert spool.enqueue(sd, "http://x/hook?event=e", {"pid": pid})
+    assert len(spool.pending(sd)) == 2
+
+
+def test_count_attempt_does_not_recreate_an_acknowledged_file(tmp_path: Path) -> None:
+    sd = spool.spool_dir(str(tmp_path))
+    assert spool.enqueue(sd, "http://x/hook?event=e", {"b": 1})
+    (path,) = spool.pending(sd)
+    spool.acknowledge([path])
+    spool.count_attempt([path])
+    assert not path.exists()
+
+
+def test_two_concurrent_drains_send_a_batch_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A drain holds the spool until its acknowledgements are applied.
+
+    A second drain that starts after the first one's POST returned, but
+    before its acknowledgements removed the files, must not resend them.
+    """
+    sd = spool.spool_dir(str(tmp_path))
+    assert spool.enqueue(sd, "http://x/hook?event=e", {"b": 1})
+    batches: list[bytes] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        batches.append(request.content)
+        return httpx.Response(200, json={"accepted": 1})
+
+    client = AiMemoryClient(AiMemoryConfig(server_url="http://x:49374"))
+    client._transport = httpx.MockTransport(handler)
+    client._spool_dir = sd
+    acknowledge = spool.acknowledge
+    second: list[int] = []
+
+    def racing_acknowledge(paths: list[Path]) -> None:
+        second.append(client.drain_spool())  # another thread's drain, right now
+        acknowledge(paths)
+
+    monkeypatch.setattr(spool, "acknowledge", racing_acknowledge)
+    assert client.drain_spool() == 1
+    assert second == [0]
+    assert len(batches) == 1

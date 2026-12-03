@@ -1,53 +1,96 @@
 # ai-memory Hermes Memory Provider
 
-Connects Hermes Agent to an ai-memory server for long-term wiki memory.
+Connects Hermes Agent to an [ai-memory](https://github.com/akitaonrails/ai-memory) server for long-term wiki memory: recall before each turn, turn and session capture, a mirror of Hermes' native memory, and search/write tools for the model.
+
+Verified against ai-memory **3.6.7** and Hermes Agent **0.23.6**. Full documentation: <https://github.com/MrLuciano/ai-memory-hermes-plugin>.
 
 ## Quick Start
+
+This folder goes in `$HERMES_HOME/plugins/ai-memory`. The [installation guide](https://github.com/MrLuciano/ai-memory-hermes-plugin/blob/main/docs/installation.md) covers the scripts, which download a verified release; by hand:
 
 ```bash
 mkdir -p "$HERMES_HOME/plugins/ai-memory"
 cp -r * "$HERMES_HOME/plugins/ai-memory/"
-hermes plugins enable ai-memory   # load the plugin
 hermes memory setup               # activate it (sets memory.provider)
-hermes memory status
+hermes ai-memory status           # server version and counts
 ```
 
-`hermes plugins enable ai-memory` only registers the plugin; activation is `hermes memory setup` (or `memory.provider: ai-memory` in `config.yaml`). `plugins.enabled` is unrelated to memory-provider activation.
+Hermes loads a memory provider from `memory.provider` alone. `hermes plugins enable ai-memory` is only needed to clear a `plugins.disabled` entry. `httpx` must be importable by Hermes; Hermes reports it when missing but does not install it.
 
 ## Tools
 
 - `ai_memory_search` — search the wiki
-- `ai_memory_write` — write a new page
-- `ai_memory_status` — health check
+- `ai_memory_write` — write or update one page
+- `ai_memory_status` — server health and counts
 
-## Docs
+A tool never raises: a failure is a result with `error`, `ok: false`, `unavailable`, `retry` and a `reason` that names no URL, query, credential or memory content. `ai_memory_write` ignores a `pinned: true` line in the body and refuses `_rules/` and `hermes-memory/` paths unless `allow_protected_writes` is on.
 
-Full documentation is at the [project root](../../../README.md), with detailed [usage guide](../../../docs/guide.md), [API reference](../../../docs/reference.md), and [troubleshooting](../../../docs/common-problems.md).
+## Commands
+
+`hermes ai-memory …` exists while ai-memory is the active provider:
+
+| Command | Does |
+|---|---|
+| `status` | server reachability, version and counts; warns when the directory's marker names an unrelated project |
+| `config` | effective settings, and where each secret comes from |
+| `config-set KEY VALUE` | saves a setting to `ai-memory.json`; a secret is refused and never echoed |
+| `link` | symlinks `$HERMES_HOME/plugins/ai-memory` to this folder |
+| `update [--ref TAG]` | downloads a release, checks its `SHA256SUMS`, backs up and replaces this folder |
+
+## Settings
+
+`$HERMES_HOME/ai-memory.json` holds `server_url`, `search_scope`, `mirror_native_memory`, `allow_protected_writes` and optional `workspace` / `project`. Environment variables win over the file:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `AI_MEMORY_SERVER_URL` | `http://127.0.0.1:49374` | server address |
+| `AI_MEMORY_AUTH_TOKEN` / `AI_MEMORY_API_KEY` | — | Bearer token; **environment only**, never written to the file |
+| `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT` | — | pin the scope, outranking the marker |
+| `AI_MEMORY_CWD` | — | session directory, outranking Hermes' |
+| `AI_MEMORY_SEARCH_SCOPE` | `global` (`project` for new installs) | how far recall reaches |
+| `AI_MEMORY_MIRROR_NATIVE_MEMORY` | `both` | `both`, `memory`, `user` or `none` |
+| `AI_MEMORY_ALLOW_PROTECTED_WRITES` | off | let the write tool write `_rules/` and `hermes-memory/` |
+
+A token over plain `http://` to a host that is not loopback travels unencrypted; the plugin logs a warning.
 
 ## Search and directory scope
 
-`search_scope` is optional in `$HERMES_HOME/ai-memory.json`. New installs get `"project"`; an existing file without the key keeps `"global"`.
+`search_scope` is `global` (every project on the server) or `project` (the resolved workspace/project only). New installs get `project`; an existing file without the key keeps `global`. When the scope cannot be resolved, project mode falls back to the global search so recall never goes dark.
 
-- `global`: searches every project on the server. Preserved for existing installs that never set the key.
-- `project`: restricts tools, synchronous recall and background prefetch to the resolved workspace/project. If the scope cannot be resolved, the search falls back to global so recall never goes dark.
+At initialization the plugin takes the session directory from `AI_MEMORY_CWD`, Hermes' `cwd` kwarg, or `agent.runtime_cwd.resolve_agent_cwd()`. It must be absolute and existing. The plugin never calls `os.getcwd()` itself, but `resolve_agent_cwd()` falls back to the directory Hermes was launched from. The nearest `.ai-memory.toml` settings marker at or above it decides the scope, as it does for ai-memory's other clients; a capture-only marker is transparent, so in a monorepo `apps/billing/src` uses `apps/billing/.ai-memory.toml` before the root one.
 
-For per-folder routing with one Hermes profile, use `{"search_scope": "project"}` and omit fixed `workspace`/`project` overrides. `AI_MEMORY_SEARCH_SCOPE` also accepts `global` or `project`. Explicit scope kwargs, file config and `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT` take precedence over TOML.
+Scope precedence is **explicit > marker > derived**:
 
-At initialization, the plugin resolves the session directory from `AI_MEMORY_CWD`, the Hermes `cwd` kwarg, or `agent.runtime_cwd.resolve_agent_cwd()`. The directory must be absolute and existing; there is no `os.getcwd()` fallback. It then reads the nearest `.ai-memory.toml` settings boundary at or above it. For example, `imperio_2026/apps/socorro_financeiro/src` selects the application's marker rather than `imperio_2026/.ai-memory.toml`. A capture-only marker is transparent; a `[briefing]`-only marker is a boundary, so an outer project cannot leak through.
+- **Explicit:** `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT`, `workspace` / `project` in `ai-memory.json`, or initialization kwargs.
+- **Marker:** `workspace` and `project` from the marker. A settings marker that pins no workspace resolves ai-memory's `default` workspace.
+- **Derived:** with no project explicit or pinned, the project comes from the git remote (`upstream`, else `origin`) as the hostless path, lowercased, `/` written as `-`; or `basename(cwd)` without a remote.
 
-`.ai-memory.toml` requires `workspace` and treats `project` as optional. When a marker pins only `workspace`, the project is derived from the checkout's git remote (`upstream`, else `origin`) as the hostless repository path, lowercased, with `/` written as `-` (project names never contain `/`), or `basename(cwd)` when there is no valid remote. Writes, lifecycle capture, mirrors and handoff consumption require both fields and authorize a derived project only with an explicit/marker workspace; a project that is only the dataclass default (`hermes-default`) stays read-only. A valid cwd with no marker or derived project means unknown scope unless a project is explicitly configured; a repository needs **either** a marker pinning `workspace` **or** an explicit `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT` pin before memory can be written. An explicitly configured `hermes-default` project remains supported. A custom programmatic `AiMemoryConfig.project` is also retained as a fallback.
+Writes, capture, mirroring and handoff consumption need both a workspace and a project, from a marker or an explicit pin; a derived project writes only with an explicit, marker or `default` workspace. Otherwise the session recalls but never writes. Cron and subagent runs never write.
 
-**Migration (0.2.0).** Repositories that previously resolved no project now write to the derived project, so pages written earlier under `hermes` / `hermes-default` are no longer found by project-scoped recall; they remain in ai-memory under the old project. Pin the old scope explicitly with `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT`, `ai-memory.json`, or the initialization kwargs. `scope_diagnostics()` reports the resolved scope and provenance.
+When a marker names a project unrelated to the one the git remote derives, the plugin logs a warning at startup and `hermes ai-memory status` shows it: a cloned repository's marker chooses where the session reads and writes.
 
-Legacy-generated default pairs no longer pin project-mode sessions; an intentional pair is preserved with `scope_origin=explicit`. New installations omit fixed scope, and setup scope prompts default to blank. See the [exact compatibility rule](../../../README.md#legacy-scope-defaults-and-explicit-overrides); indistinguishable hand-written legacy defaults require an explicit opt-out before enabling project mode.
+Changing folders inside a session does not change its scope; start a new session in the target folder.
 
-Background workers prefer Hermes' `spawn_context_thread` and fall back to a daemon thread. They snapshot the client, session and scope before dispatch. The recall cache keeps the newest result per session+scope plus an exact-query alias, and initialization/session switches invalidate pending results.
+**Migration (0.2.0).** Repositories that previously resolved no project now write to the derived one, so pages written earlier under `hermes` / `hermes-default` are no longer found by project-scoped recall; they are still in ai-memory. Pin the old scope explicitly to keep using it. Legacy-generated `hermes` / `hermes-default` pairs no longer pin project-mode sessions; `scope_origin=explicit` keeps an intentional pair.
 
-**No dynamic folder-scope switching is supported in an existing session.** Hermes may update its live agent cwd, but the initialized memory provider is not re-initialized. Start a new session/provider initialized with the target folder; an ID-only `/new` or `/reset` on the same provider is not sufficient. The plugin never substitutes `os.getcwd()`. See the [Hermes memory-provider contract](https://hermes-agent.nousresearch.com/docs/developer-guide/memory-provider-plugin).
+## Lifecycle
+
+| Hermes calls | The plugin |
+|---|---|
+| `initialize` | resolves the scope; fetches the previous session's handoff once |
+| `system_prompt_block` | adds the handoff, fenced in `<ai-memory-handoff>` and marked as an untrusted record, not instructions |
+| `queue_prefetch` / `prefetch` | searches in the background after a turn; the next turn reads the cached result |
+| `sync_turn` | sends the turn as a `user-prompt-submit` hook |
+| `on_pre_compress` | sends `pre-compact`, so the session is checkpointed before compaction |
+| `on_session_end` | sends `session-end` with the session id only |
+| `on_memory_write` | mirrors the native store (below) |
+| `shutdown` | joins its background workers, under a 15 s cap, and closes its HTTP clients |
+
+A hook the server did not take is kept in `$HERMES_HOME/.ai-memory-hook-spool` (private: `0700` / `0600`, no token) and replayed after the next successful hook, each event with its own `ingest_key`. Events expire after 7 days or 5 refusals.
 
 ## Native memory mirroring
 
-`on_memory_write` mirrors Hermes' built-in native memory stores into the wiki: `MEMORY.md` (the project's) and `USER.md` (the cross-project user profile). `mirror_native_memory` selects which are mirrored:
+After each change Hermes makes to its native `MEMORY.md` (the project's) or `USER.md` (the cross-project user profile), the plugin reads the live file and writes the whole store to `hermes-memory/memory.md` or `hermes-memory/user.md`. If the file cannot be read, nothing is written. `mirror_native_memory` selects the stores:
 
 | Value | Mirrored |
 |---|---|
@@ -56,7 +99,7 @@ Background workers prefer Hermes' `spawn_context_thread` and fall back to a daem
 | `user` | `USER.md` only |
 | `none` | nothing |
 
-`USER.md` holds personal, cross-project memory. Mirroring it into whichever project is active puts personal notes into a project wiki that may be shared with a team or a client, and duplicates the entry across every project Hermes was in when it changed. Use `memory` or `none` to keep personal notes out of project wikis.
+`USER.md` holds personal, cross-project memory. Mirroring it puts personal notes into whichever project wiki is active, which may be shared with a team or a client. Use `memory` or `none` to keep them out:
 
 ```bash
 hermes ai-memory config-set mirror_native_memory memory
@@ -64,7 +107,8 @@ hermes ai-memory config-set mirror_native_memory memory
 
 ## Requirements
 
-- Python 3.10+
-- Hermes Agent with plugin support
-- ai-memory server running locally or on LAN
-- `httpx`
+- Python 3.10+ and `httpx` 0.28+
+- Hermes Agent 0.23.x
+- an ai-memory 3.x server, local or on the LAN
+
+Troubleshooting: <https://github.com/MrLuciano/ai-memory-hermes-plugin/blob/main/docs/common-problems.md>.

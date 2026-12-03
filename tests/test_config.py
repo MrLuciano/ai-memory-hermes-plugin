@@ -231,6 +231,17 @@ def test_get_config_schema_has_env_only() -> None:
             assert "env_var" in item
 
 
+def test_no_free_text_setting_names_an_env_var() -> None:
+    """hermes memory setup saves a typed answer to Hermes' .env when the field
+    has no choices and names an env_var (hermes_cli/memory_setup.py:252-254,
+    v0.23.6). The .env then outranks ai-memory.json, so a later config-set
+    would silently not apply. Only secrets, which belong in the env, may
+    name one."""
+    for item in get_config_schema():
+        if not item.get("secret") and not item.get("choices"):
+            assert "env_var" not in item, item["key"]
+
+
 def test_load_config_reads_scope_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AI_MEMORY_WORKSPACE", "env-ws")
     monkeypatch.setenv("AI_MEMORY_PROJECT", "env-proj")
@@ -365,3 +376,18 @@ def test_marker_briefing_is_empty_without_cwd_or_marker(
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     assert marker_briefing("") == {}
     assert marker_briefing(str(empty)) == {}
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [("1", True), ("true", True), ("ON", True), ("0", False), ("no", False)]
+)
+def test_allow_protected_writes_from_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str, expected: bool
+) -> None:
+    monkeypatch.setenv("AI_MEMORY_ALLOW_PROTECTED_WRITES", value)
+    assert load_config(str(tmp_path)).allow_protected_writes is expected
+
+
+def test_allow_protected_writes_is_off_by_default(tmp_path: Path) -> None:
+    assert load_config(str(tmp_path)).allow_protected_writes is False
+

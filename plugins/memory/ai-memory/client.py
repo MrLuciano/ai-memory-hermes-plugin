@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 import re
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -168,6 +167,26 @@ def normalise_page_path(path: str, *, ensure_md: bool = True) -> str:
     return text
 
 
+def _cleartext_remote(base_url: str) -> bool:
+    """Whether *base_url* is plain ``http://`` to a host that is not loopback."""
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(base_url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    if parts.scheme.lower() != "http" or not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return True  # a DNS name other than localhost
+
+
 class AiMemoryClient:
     def __init__(self, config: AiMemoryConfig) -> None:
         self.config = config
@@ -176,6 +195,13 @@ class AiMemoryClient:
         token = config.auth_token or config.api_key
         if token:
             headers["Authorization"] = f"Bearer {token}"
+            if _cleartext_remote(self._base):
+                log.warning(
+                    "ai-memory: an auth token is configured but %s is plain http to "
+                    "a host that is not loopback; the token travels unencrypted. "
+                    "Use https, or a loopback address.",
+                    self._base,
+                )
         self._transport: Any = None
         self._client = httpx.Client(headers=headers)
         self._consecutive_failures = 0
@@ -187,13 +213,16 @@ class AiMemoryClient:
         self._draining = False
         # Per-client event counter, used to mint a stable retry identity.
         self._lock = threading.Lock()
-        self._event_seq = 0
         # One lock per page, so read -> compare -> POST is atomic per page.
         # Keyed by (workspace, project, canonical path): ``x`` and ``x.md``
         # share a key, and only the ``x`` spelling can resolve to a legacy
         # page, so one key covers every spelling of the same page. The map
         # grows with the distinct pages a process writes, which is small.
         self._page_locks: dict[tuple[str, str, str], threading.Lock] = {}
+
+    def close(self) -> None:
+        """Close the pooled HTTP connections. The client is unusable after."""
+        self._client.close()
 
     def last_failure(self) -> str:
         """Transport failure pausing this client, or ``""`` while it is healthy."""
@@ -346,6 +375,8 @@ class AiMemoryClient:
         pinned: bool | None = None,
         workspace: str = "",
         project: str = "",
+        *,
+        honour_body_pin: bool = True,
     ) -> dict[str, Any]:
         """Write or update one page, and report what actually happened.
 
@@ -372,6 +403,12 @@ class AiMemoryClient:
 
         A failed read never turns a write into an error: the write then goes
         ahead exactly as it would have without the read.
+
+        ``honour_body_pin=False`` ignores a ``pinned: true`` line in the
+        body's frontmatter, so only the live page's pin (or an explicit
+        ``pinned``) decides. The model's ``ai_memory_write`` uses it: the tool
+        has no pin parameter, and a pinned page reaches every later session's
+        brief.
         """
         # ai-memory's ``WritePageAdminRequest`` declares ``workspace`` and
         # ``project`` as required strings, not options
@@ -386,7 +423,8 @@ class AiMemoryClient:
         canonical = normalise_page_path(path)
         with self._page_lock(workspace, project, canonical):
             return self._write_page_locked(
-                path, canonical, body, tags, tier, pinned, workspace, project
+                path, canonical, body, tags, tier, pinned, workspace, project,
+                honour_body_pin=honour_body_pin,
             )
 
     def _page_lock(self, workspace: str, project: str, canonical: str) -> threading.Lock:
@@ -419,6 +457,8 @@ class AiMemoryClient:
         pinned: bool | None,
         workspace: str,
         project: str,
+        *,
+        honour_body_pin: bool = True,
     ) -> dict[str, Any]:
         tag_list = _coerce_tags(tags)
 
@@ -439,7 +479,7 @@ class AiMemoryClient:
         # body's frontmatter declares. An explicit ``True``/``False`` is the
         # caller's decision and wins over both, so a page can be unpinned.
         if pinned is None:
-            pin = _declares_pinned(body) or live.get("pinned") is True
+            pin = (honour_body_pin and _declares_pinned(body)) or live.get("pinned") is True
         else:
             pin = pinned
 
@@ -498,7 +538,8 @@ class AiMemoryClient:
     def status(self) -> dict[str, Any]:
         r = self._request("GET", "/admin/status", timeout=SEARCH_TIMEOUT)
         r.raise_for_status()
-        return r.json()
+        data = r.json()
+        return dict(data) if isinstance(data, dict) else {}
 
     def send_hook(
         self,
@@ -541,8 +582,9 @@ class AiMemoryClient:
         # and the observation in one transaction, so a replay of a spooled
         # event is recognised instead of stored twice
         # (docs/external-lifecycle.md: "Stable retry identity"). The key is
-        # derived from stable event identity only - never from prompt content -
-        # and is carried in the query so it survives the spool round trip.
+        # random per event (see _ingest_key) - never derived from prompt
+        # content - and is carried in the query so it survives the spool
+        # round trip.
         ingest_key = self._ingest_key(event, session_id)
         if ingest_key:
             params["ingest_key"] = ingest_key
@@ -579,26 +621,25 @@ class AiMemoryClient:
         self.drain_spool()
 
     def _ingest_key(self, event: str, session_id: str) -> str:
-        """A stable retry identity for one hook event.
+        """A fresh retry identity for one hook event.
 
         ai-memory dedupes on this key across a replay: the server claims the
         key and the observation in one transaction, so a spooled event that is
         re-sent after a failure is skipped rather than stored twice
-        (docs/external-lifecycle.md, "Stable retry identity").
+        (docs/external-lifecycle.md, "Stable retry identity"). The key is
+        stable across a replay because the spool stores the request URL that
+        carries it.
 
-        The identity is the event name, the session and a per-client
-        sequence - never prompt content, which would make two genuinely
-        different events collide. Keys accept 1-64 ASCII letters, digits, "_"
-        or "-", so the components are hashed to stay within that.
+        Each event gets a random UUID, as upstream's own hook client does
+        (``uuid::Uuid::new_v4()``, hook.rs:2354). A key derived from the
+        session and a per-client counter repeated across processes: a session
+        resumed in a new process restarted the counter, and the server - which
+        keeps keys for 30 days (``INGEST_KEY_TTL_MICROS``, ops.rs:3969) -
+        skipped the new event as a replay. Keys accept 1-64 ASCII letters,
+        digits, "_" or "-"; a UUID's 32 hex digits fit.
         """
-        with self._lock:
-            self._event_seq += 1
-            seq = self._event_seq
-        identity = json.dumps(
-            ["hermes-provider-v1", event, session_id, seq], separators=(",", ":")
-        )
-        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
-        return digest[:64]
+        del event, session_id  # The identity no longer depends on them.
+        return uuid.uuid4().hex
 
     def _hook_url(self, params: dict[str, str]) -> str:
         """The absolute hook URL for a set of query parameters.
@@ -633,12 +674,26 @@ class AiMemoryClient:
         the next drain tries again. Only an item the server actually
         refused counts against the attempt budget.
         """
-        if self._spool_dir is None or self._draining:
-            return 0
-        items, paths = hook_spool.build_batch(self._spool_dir)
+        # Claim the drain atomically and hold it until the acknowledged files
+        # are removed and the refused ones charged. A second drain that
+        # started in between would build a batch from the same files, send
+        # them twice and charge them twice.
+        with self._lock:
+            spool_dir = self._spool_dir
+            if spool_dir is None or self._draining:
+                return 0
+            self._draining = True
+        try:
+            return self._drain_once(spool_dir)
+        finally:
+            with self._lock:
+                self._draining = False
+
+    def _drain_once(self, spool_dir: Path) -> int:
+        """One batch: build, send, acknowledge. The caller holds the drain."""
+        items, paths = hook_spool.build_batch(spool_dir)
         if not items:
             return 0
-        self._draining = True
         try:
             r = self._request(
                 "POST", "/hook/batch", json=items, timeout=DRAIN_TIMEOUT
@@ -648,8 +703,6 @@ class AiMemoryClient:
             # and the next drain retries them.
             log.warning("ai-memory: could not drain the hook spool", exc_info=True)
             return 0
-        finally:
-            self._draining = False
         # Read the acknowledgements even on a partial failure. A saturated
         # batch answers 429 with a VALID ack body listing the indices it
         # already committed, and upstream documents exactly this: "Inspect

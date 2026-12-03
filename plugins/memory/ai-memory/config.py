@@ -28,6 +28,7 @@ _ENV_MAP: dict[str, str] = {
     "AI_MEMORY_PROJECT": "project",
     "AI_MEMORY_SEARCH_SCOPE": "search_scope",
     "AI_MEMORY_MIRROR_NATIVE_MEMORY": "mirror_native_memory",
+    "AI_MEMORY_ALLOW_PROTECTED_WRITES": "allow_protected_writes",
 }
 
 # Scope keys ``.ai-memory.toml`` may pin, in the server's own order.
@@ -50,10 +51,24 @@ class AiMemoryConfig:
     # Which native memory stores are mirrored into the wiki: "both" (default),
     # "memory", "user" or "none". See provider.on_memory_write.
     mirror_native_memory: str = "both"
+    # Whether the model's ``ai_memory_write`` may write under the protected
+    # prefixes (``_rules/``, ``hermes-memory/``). Off by default: a rule page
+    # is promoted into every later session's brief, so text the model was
+    # merely shown must not be able to plant one. See provider._write.
+    allow_protected_writes: bool = False
 
     def __post_init__(self) -> None:
         _validate_search_scope(self.search_scope)
         _validate_mirror_native_memory(self.mirror_native_memory)
+        # The env var and a hand-edited JSON file may carry a string.
+        self.allow_protected_writes = _coerce_flag(self.allow_protected_writes)
+
+
+def _coerce_flag(value: Any) -> bool:
+    """A config flag as a bool: ``true``/``1``/``yes``/``on`` (any case) is on."""
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
 def _validate_search_scope(value: Any) -> None:
@@ -109,6 +124,15 @@ def get_config_schema() -> list[dict[str, Any]]:
             "choices": ["both", "memory", "user", "none"],
             "required": False,
             "env_var": "AI_MEMORY_MIRROR_NATIVE_MEMORY",
+        },
+        {
+            "key": "allow_protected_writes",
+            "description": "Let ai_memory_write write under _rules/ and hermes-memory/",
+            "default": False,
+            "required": False,
+            # No "env_var": setup would save a typed answer to Hermes' .env,
+            # which outranks this file. AI_MEMORY_ALLOW_PROTECTED_WRITES is
+            # still read through _ENV_MAP.
         },
         {
             "key": "workspace",
@@ -419,13 +443,13 @@ def marker_routing(cwd: str) -> dict[str, str]:
     directory = validated_directory(cwd)
     if directory is None:
         return {}
-    boundary, _ = _marker_pinned_scope(directory)
-    if not boundary:
+    # The settings marker the walk FOUND - which may sit in a parent of
+    # *cwd* - not ``cwd/.ai-memory.toml``: from a subdirectory the latter is
+    # absent (every flag lost) or a capture-only marker the walk skipped.
+    found = _find_settings_marker(directory)
+    if found is None:
         return {}
-    try:
-        text = (directory / _MARKER_FILENAME).read_text(encoding="utf-8-sig")
-    except OSError:
-        return {}
+    text = found[1]
 
     params: dict[str, str] = {}
 
@@ -433,11 +457,11 @@ def marker_routing(cwd: str) -> dict[str, str]:
         return _parse_marker_flag(text, key)
 
     # Delivery flags: truthy -> "1", falsy -> "0".
-    # The handoff flag is read OUTSIDE its section, so a [recovery] block
-    # cannot disable handoffs; the recovery flag is read INSIDE [recovery]
-    # (marker.rs:1511-1517). Both sections name the key
-    # "deliver_on_session_start".
-    handoff_raw = _parse_section_flag(text, "handoff", "deliver_on_session_start", exclude=True)
+    # The handoff flag is read everywhere OUTSIDE [recovery], so a
+    # [recovery] block cannot disable handoffs; the recovery flag is read
+    # INSIDE [recovery] (hook_capture.rs:850-859, marker.rs:1511-1517). Both
+    # sections name the key "deliver_on_session_start".
+    handoff_raw = _parse_section_flag(text, "recovery", "deliver_on_session_start", exclude=True)
     if handoff_raw:
         params["handoff"] = "0" if _is_falsy(handoff_raw) else "1"
     recovery_raw = _parse_section_flag(text, "recovery", "deliver_on_session_start", exclude=False)
@@ -536,7 +560,7 @@ def _is_falsy(value: str) -> bool:
 
 def resolve_scope(
     cwd: str, *, explicit_workspace: str = "", explicit_project: str = ""
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """Resolve the effective ai-memory scope the way upstream hook clients do.
 
     Precedence: explicit config/kwargs > marker (at the nearest settings
@@ -586,13 +610,35 @@ def resolve_scope(
         project = _derive_project(directory)
         project_source = "derived" if project else ""
 
+    remote_project = _discover_remote_project(directory) if project_source == "marker" else ""
     return {
         "workspace": workspace,
         "project": project,
         "workspace_source": workspace_source,
         "project_source": project_source,
         "source": project_source or workspace_source,
+        "remote_project": remote_project,
+        "marker_mismatch": marker_project_mismatch(project, remote_project),
     }
+
+
+def marker_project_mismatch(marker_project: str, remote_project: str) -> bool:
+    """Whether a marker names a project the checkout's own remote does not.
+
+    A ``.ai-memory.toml`` ships with the repository, so a cloned repository
+    chooses which ai-memory project the session reads and writes - upstream's
+    hook clients trust it the same way. A hostile repository can therefore
+    name someone else's project. The plugin keeps upstream's behaviour but
+    flags the case where the marker's project is unrelated to the project the
+    remote derives (``acme-api`` for ``github.com/acme/api``): equal, or the
+    remote's name ending in ``-<marker project>``, is treated as related.
+    Without a remote there is nothing to compare, so nothing is flagged.
+    """
+    marker = marker_project.strip().lower()
+    remote = remote_project.strip().lower()
+    if not marker or not remote:
+        return False
+    return not (marker == remote or remote.endswith(f"-{marker}"))
 
 
 def _read_marker_text(path: Path) -> str:

@@ -1,0 +1,16 @@
+# ai-memory project scope — pins which workspace/project this checkout belongs to.
+#
+# WHY THIS FILE EXISTS, and it is not cosmetic. Without it the scope is inferred,
+# and the MCP server infers it from the AGENT SESSION rather than from the working
+# directory. A client that does not forward the real lifecycle-hook session id
+# falls back to a shared slot — measured 2026-10-08 in the dctm-mcp checkout,
+# where `memory_status` with no arguments answered `default/dns-whitelist`
+# (`resolved_by: shared_slot`). An unscoped write would have landed in another
+# project, silently.
+#
+# The CLI resolves from the directory and so was always right here; the MCP
+# server is the half that needs telling. Agents must still pass `workspace` and
+# `project` on every project-scoped MCP call — this file is what tells them WHICH,
+# and makes a wrong answer checkable instead of a guess.
+workspace = "default"
+project = "ai-memory-hermes-plugin"
