@@ -130,7 +130,9 @@ def get_config_schema() -> list[dict[str, Any]]:
             "description": "Let ai_memory_write write under _rules/ and hermes-memory/",
             "default": False,
             "required": False,
-            "env_var": "AI_MEMORY_ALLOW_PROTECTED_WRITES",
+            # No "env_var": setup would save a typed answer to Hermes' .env,
+            # which outranks this file. AI_MEMORY_ALLOW_PROTECTED_WRITES is
+            # still read through _ENV_MAP.
         },
         {
             "key": "workspace",

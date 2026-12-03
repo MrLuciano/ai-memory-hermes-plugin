@@ -231,6 +231,17 @@ def test_get_config_schema_has_env_only() -> None:
             assert "env_var" in item
 
 
+def test_no_free_text_setting_names_an_env_var() -> None:
+    """hermes memory setup saves a typed answer to Hermes' .env when the field
+    has no choices and names an env_var (hermes_cli/memory_setup.py:252-254,
+    v0.23.6). The .env then outranks ai-memory.json, so a later config-set
+    would silently not apply. Only secrets, which belong in the env, may
+    name one."""
+    for item in get_config_schema():
+        if not item.get("secret") and not item.get("choices"):
+            assert "env_var" not in item, item["key"]
+
+
 def test_load_config_reads_scope_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AI_MEMORY_WORKSPACE", "env-ws")
     monkeypatch.setenv("AI_MEMORY_PROJECT", "env-proj")

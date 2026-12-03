@@ -97,11 +97,11 @@ Legacy-generated default pairs are exempt from explicit file precedence only in 
 | `project` | no | no | — | `""` (directory routing) |
 | `search_scope` | no | no | — | `"project"` (new installs) |
 | `mirror_native_memory` | no | no | `AI_MEMORY_MIRROR_NATIVE_MEMORY` | `"both"` |
-| `allow_protected_writes` | no | no | `AI_MEMORY_ALLOW_PROTECTED_WRITES` | `false` |
+| `allow_protected_writes` | no | no | — | `false` |
 
 `allow_protected_writes` lets the model's `ai_memory_write` write under `_rules/` and `hermes-memory/`. It is off by default: a `_rules/` page reaches every later session's brief, so text the model was only shown must not be able to plant one.
 
-The **Env Var** column is the schema's `env_var`. `hermes memory setup` saves a secret, and a typed answer for a field without choices that names one, to Hermes' `.env`, where it outranks `ai-memory.json`. Every `AI_MEMORY_*` variable in the table above is read whatever this column says.
+The **Env Var** column is the schema's `env_var`. `hermes memory setup` saves a secret, and a typed answer for a field without choices that names one, to Hermes' `.env`, where it outranks `ai-memory.json`. Every `AI_MEMORY_*` variable in the table above is read whatever this column says. So only secrets and fields with fixed choices name one: a typed `allow_protected_writes` answer saved to `.env` would make a later `config-set` silently not apply.
 
 **Env Only** fields are never written to `ai-memory.json`. They must be set via environment variables.
 
