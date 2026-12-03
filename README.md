@@ -20,7 +20,7 @@ Connects [Hermes Agent](https://github.com/NousResearch/hermes-agent) to [ai-mem
 # Quick install via script (Linux/macOS)
 bash <(curl -sL https://raw.githubusercontent.com/MrLuciano/ai-memory-hermes-plugin/main/scripts/install.sh)
 
-# Load the plugin (registers it with Hermes)
+# Allow the plugin (optional: clears a plugins.disabled entry)
 hermes plugins enable ai-memory
 
 # Activate it as the memory provider (sets memory.provider)
@@ -30,9 +30,9 @@ hermes memory setup
 hermes memory status
 ```
 
-`hermes plugins enable ai-memory` only makes the plugin available; it does not activate a memory provider. `plugins.enabled` is unrelated to memory-provider activation, and Hermes skips `exclusive` plugins in the general enabled-check. Activation is `hermes memory setup` (which sets `memory.provider`) or `memory.provider: ai-memory` in `config.yaml`; the plugin must also be enabled so Hermes loads it at all.
+Activation is `hermes memory setup` (which sets `memory.provider`) or `memory.provider: ai-memory` in `config.yaml`. Hermes loads a memory provider from `memory.provider` alone; only an entry in `plugins.disabled` stops it. `hermes plugins enable ai-memory` adds it to the allow-list and clears that entry, so it is optional unless the plugin was disabled (Hermes v0.23.6). `plugins.enabled` does not choose the provider, and the general plugin loader skips `exclusive` plugins. The `hermes ai-memory …` commands exist only while ai-memory is the active provider.
 
-Or download and run `scripts/install.sh` (Linux/macOS) or `scripts/install.ps1` (Windows) from the repository.
+Windows, installing from a clone, pinning a release and updating are covered in [docs/installation.md](docs/installation.md).
 
 ## Architecture
 
@@ -277,154 +277,35 @@ tests/
 ## Requirements
 
 - Python 3.10+
-- Hermes Agent with plugin support
-- ai-memory server (HTTP API at port 49374)
-- `httpx >= 0.28`
+- Hermes Agent **0.23.x** (verified against v0.23.6)
+- ai-memory server **3.x** (verified against v3.6.7), HTTP API on port 49374 by default
+- `httpx >= 0.28` in the environment Hermes runs in
 
-The HTTP contract (routes, event names, the `prompt` body field, markdown handoff, Bearer auth and the `counts` status keys) is verified against ai-memory **3.6.7 (3.x)**.
+What the plugin relies on in each project — routes, response shapes, hook events, marker rules, provider hooks, CLI registration — and how it was brought in line with each upstream release is in [docs/compatibility.md](docs/compatibility.md).
 
-## Deployment
+## Installation
 
-### Install Scripts
+The full guide is [docs/installation.md](docs/installation.md): prerequisites, the Linux/macOS and Windows scripts, installing by hand or from a clone, activation, verified release downloads, update, uninstall, and upgrading from older versions.
 
-| Platform | Script | Method |
-|---|---|---|
-| Linux/macOS | [`scripts/install.sh`](scripts/install.sh) | Bash — symlinks or copies plugin into `$HERMES_HOME`, writes initial config |
-| Windows | [`scripts/install.ps1`](scripts/install.ps1) | PowerShell — creates NTFS junction or copies, writes initial config |
+| Platform | Install | Update | Uninstall |
+|---|---|---|---|
+| Linux/macOS | [`scripts/install.sh`](scripts/install.sh) | [`scripts/update.sh`](scripts/update.sh) | [`scripts/uninstall.sh`](scripts/uninstall.sh) |
+| Windows | [`scripts/install.ps1`](scripts/install.ps1) | [`scripts/update.ps1`](scripts/update.ps1) | [`scripts/uninstall.ps1`](scripts/uninstall.ps1) |
 
-All scripts support **pre-flight checks**, **dry-run**, and **confirmation prompts**:
+The scripts download the latest GitHub release and check it against its `SHA256SUMS` (`--ref=TAG` / `-Ref TAG` pins one). Run from a clone, they link the plugin to it instead. All of them take `--dry-run` / `-DryRun` and `--yes` / `-Yes`. Inside Hermes, `hermes ai-memory update` does the same verified update.
 
-| Flag | Bash | PowerShell | Env var | Description |
-|---|---|---|---|---|
-| Dry run | `--dry-run` | `-DryRun` | — | Show what would happen without making changes |
-| Skip prompts | `--yes` | `-Yes` | `FORCE=true` | Skip all confirmation prompts (for CI/automation) |
-
-When piped (non-interactive), scripts detect the missing TTY and proceed with a warning. Set `FORCE=true` or pass `--yes`/`-Yes` to silence the warning.
-
-Pre-flight checks verify: Hermes CLI availability, Hermes process status, ai-memory server reachability, plugin state, write permissions, and existing config.
-
-### One-liner (Linux/macOS)
-
-Requires `curl`, `tar` and `sha256sum` (or `shasum`). When run via `curl`, the script downloads the latest GitHub **release**, checks it against the release's `SHA256SUMS` and aborts on a mismatch, then copies it into `$HERMES_HOME/plugins/ai-memory`. Pin a version with `--ref=TAG` (or `AI_MEMORY_PLUGIN_REF`). `REPO_TARBALL_URL` overrides the source only over `https://` and with `REPO_SHA256`. The checksum proves the download is what the release published; it does not protect against a compromised repository account.
-
-```bash
-bash <(curl -sL https://raw.githubusercontent.com/MrLuciano/ai-memory-hermes-plugin/main/scripts/install.sh)
-```
-
-Preview what the install would do (dry-run):
-
-```bash
-bash <(curl -sL .../install.sh) --dry-run
-```
-
-Skip confirmation prompts for automation:
-
-```bash
-FORCE=true bash <(curl -sL .../install.sh)
-```
-
-Set `AI_MEMORY_SERVER_URL` before running to override the default server address:
-
-```bash
-AI_MEMORY_SERVER_URL=http://10.0.0.42:49374 bash <(curl -sL ...)
-```
-
-### Windows (PowerShell)
-
-Requires PowerShell 5.1+ with .NET (default on Windows 10/11 and Windows Server 2016+). When run via `iex`, the script downloads the latest GitHub release, checks it against the release's `SHA256SUMS`, then copies it into `$HERMES_HOME\plugins\ai-memory`. Set `AI_MEMORY_PLUGIN_REF` to pin a version.
+Windows one-liner:
 
 ```powershell
 powershell -c "iex ((Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/MrLuciano/ai-memory-hermes-plugin/main/scripts/install.ps1').Content)"
 ```
 
-With custom server URL:
-
-```powershell
-powershell -c "$env:ServerUrl='http://10.0.0.42:49374'; iex ((Invoke-WebRequest -Uri '...').Content)"
-```
-
-### Uninstall
-
-Removes the plugin from `$HERMES_HOME/plugins/ai-memory` and runs `hermes plugins disable ai-memory` if the Hermes CLI is available. The `ai-memory.json` config file is kept unless you pass the removal flag.
-
-Linux/macOS:
-
-```bash
-bash scripts/uninstall.sh
-# Dry-run (preview only):
-bash scripts/uninstall.sh --dry-run
-# Skip prompt:
-bash scripts/uninstall.sh --yes
-# Also remove config:
-REMOVE_CONFIG=true bash scripts/uninstall.sh
-```
-
-Windows (PowerShell):
-
-```powershell
-.\scripts\uninstall.ps1
-# Dry-run (preview only):
-.\scripts\uninstall.ps1 -DryRun
-# Skip prompt:
-.\scripts\uninstall.ps1 -Yes
-# Also remove config:
-.\scripts\uninstall.ps1 -RemoveConfig
-```
-
-### Update
-
-Fetches the latest GitHub release (verified against its `SHA256SUMS`; `--ref=TAG` / `-Ref TAG` pins one), backs up the current install to `$HERMES_HOME/.ai-memory-backups/ai-memory.bak.<timestamp>`, replaces the plugin, and preserves `ai-memory.json`.
-
-Linux/macOS:
-
-```bash
-bash scripts/update.sh
-# Dry-run (preview only):
-bash scripts/update.sh --dry-run
-# Skip prompt:
-bash scripts/update.sh --yes
-# Or via one-liner:
-bash <(curl -sL https://raw.githubusercontent.com/MrLuciano/ai-memory-hermes-plugin/main/scripts/update.sh)
-```
-
-Windows (PowerShell):
-
-```powershell
-.\scripts\update.ps1
-# Dry-run (preview only):
-.\scripts\update.ps1 -DryRun
-# Skip prompt:
-.\scripts\update.ps1 -Yes
-```
-
-Update from a local clone (preserves symlink/junction):
-
-```bash
-UPDATE_FROM_LOCAL=true bash scripts/update.sh
-```
-
-```powershell
-$env:UPDATE_FROM_LOCAL="true"; .\scripts\update.ps1
-```
-
-The CLI also provides `hermes ai-memory update`, which downloads and replaces the plugin from GitHub.
-
-### uv pip install (from repo)
-
-If you have `uv` and are deploying from a local clone:
-
-```bash
-uv pip install --system -e "$PWD"  # installs httpx dependency
-mkdir -p "$HERMES_HOME/plugins/ai-memory"
-cp -r plugins/memory/ai-memory/* "$HERMES_HOME/plugins/ai-memory/"
-```
-
-More detailed deployment instructions in [docs/guide.md](docs/guide.md#deployment).
-
 ## References
 
 - [Hermes Memory Provider Plugin docs](https://hermes-agent.nousresearch.com/docs/developer-guide/memory-provider-plugin)
 - [ai-memory repository](https://github.com/akitaonrails/ai-memory)
+- [docs/installation.md](docs/installation.md) — install, update, uninstall
 - [docs/guide.md](docs/guide.md) — usage guide
 - [docs/reference.md](docs/reference.md) — full API reference
+- [docs/compatibility.md](docs/compatibility.md) — what the plugin relies on in ai-memory and Hermes
 - [docs/common-problems.md](docs/common-problems.md) — troubleshooting

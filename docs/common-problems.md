@@ -108,13 +108,13 @@ ls "$HERMES_HOME/plugins/memory/ai-memory/" 2>/dev/null && echo "wrong path exis
 rm -rf "$HERMES_HOME/plugins/ai-memory"
 rm -rf "$HERMES_HOME/plugins/memory/ai-memory"  # if present
 bash scripts/install.sh
-hermes plugins enable ai-memory   # load the plugin
+hermes plugins enable ai-memory   # optional: clears a plugins.disabled entry
 hermes memory setup               # activate it as the memory provider
 ```
 
 ### Provider shows as "none — built-in only"
 
-**Cause:** The plugin is loaded but not active in Hermes. `hermes plugins enable ai-memory` only makes the plugin available; it does not activate a memory provider. `plugins.enabled` is unrelated to memory-provider activation, and Hermes skips `exclusive` plugins in the general enabled-check. Hermes only adds an external memory provider when `memory.provider` is set to `ai-memory` in `config.yaml`.
+**Cause:** ai-memory is not the active provider. Hermes only adds an external memory provider when `memory.provider` is set to `ai-memory` in `config.yaml` (`hermes memory setup` writes it). Hermes loads a memory provider from `memory.provider` alone; only an entry in `plugins.disabled` stops it. `hermes plugins enable ai-memory` adds it to the allow-list and clears that entry, so it is optional unless the plugin was disabled (Hermes v0.23.6). `plugins.enabled` does not choose the provider, and the general plugin loader skips `exclusive` plugins.
 
 **Check:**
 ```bash
@@ -241,7 +241,7 @@ hermes plugins list | grep ai-memory
 # Symlink manually
 mkdir -p "$HERMES_HOME/plugins"
 ln -s "$PWD/plugins/memory/ai-memory" "$HERMES_HOME/plugins/ai-memory"
-hermes plugins enable ai-memory   # load the plugin
+hermes plugins enable ai-memory   # optional: clears a plugins.disabled entry
 hermes memory setup               # activate it as the memory provider
 ```
 
