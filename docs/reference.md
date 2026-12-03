@@ -45,19 +45,19 @@ A token sent over plain `http://` to a host that is not loopback travels unencry
 
 `initialize()` resolves the session directory first, then each scope field.
 
-**Session directory** (absolute and existing, never `os.getcwd()`):
+**Session directory** (absolute and existing):
 
 1. `AI_MEMORY_CWD`
 2. the `cwd` kwarg from Hermes (only supplied when `agent.session_cwd` is set)
 3. `agent.runtime_cwd.resolve_agent_cwd()` — guarded import, absent when Hermes is not importable
 
-A path must be absolute and existing. An invalid `AI_MEMORY_CWD` fails closed rather than falling through to the kwarg or `resolve_agent_cwd()`, and the plugin never uses `os.getcwd()`.
+A path must be absolute and existing. An invalid `AI_MEMORY_CWD` fails closed rather than falling through to the kwarg or `resolve_agent_cwd()`, and the plugin never calls `os.getcwd()` itself. `resolve_agent_cwd()` returns Hermes' configured working directory (the session override, else `TERMINAL_CWD`), else the directory Hermes was launched from.
 
 **Scope** — `config.resolve_scope(cwd, *, explicit_workspace="", explicit_project="")` applies **explicit > marker > derived** per field and returns `workspace`, `project`, `workspace_source`, `project_source` (each `explicit`, `marker`, `derived`, `default` for the workspace only, or empty) and `source` (the project's source when a project resolved, else the workspace's). It returns `{}` for an unusable directory.
 
 1. **Explicit** — `ai_memory_workspace` / `project` kwargs, `workspace` / `project` in `ai-memory.json`, or `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT`. A non-default programmatic `AiMemoryConfig.project` is treated as explicit for derivation, but never outranks a marker.
 2. **Marker** — the nearest `.ai-memory.toml` settings boundary at or above the session directory.
-3. **Derived** — when the marker pins `workspace` but no `project`, the project comes from the checkout's git remote (`upstream` first, then `origin`), normalized to the hostless repository path, lowercased, with `/` written as `-` (`git@github.com:acme/movvia.git` → `acme-movvia`; project names never contain `/`). Without a valid remote, `basename(cwd)` is used.
+3. **Derived** — when no project is explicit or pinned by the marker, the project comes from the checkout's git remote (`upstream` first, then `origin`), normalized to the hostless repository path, lowercased, with `/` written as `-` (`git@github.com:acme/movvia.git` → `acme-movvia`; project names never contain `/`). Without a valid remote, `basename(cwd)` is used.
 
 **Marker walk rules:**
 
@@ -93,13 +93,15 @@ Legacy-generated default pairs are exempt from explicit file precedence only in 
 | `server_url` | no | no | — | `http://127.0.0.1:49374` |
 | `api_key` | yes | yes | `AI_MEMORY_API_KEY` | `""` |
 | `auth_token` | yes | yes | `AI_MEMORY_AUTH_TOKEN` | `""` |
-| `workspace` | no | no | `AI_MEMORY_WORKSPACE` | `""` (directory routing) |
-| `project` | no | no | `AI_MEMORY_PROJECT` | `""` (directory routing) |
-| `search_scope` | no | no | `AI_MEMORY_SEARCH_SCOPE` | `"project"` (new installs) |
+| `workspace` | no | no | — | `""` (directory routing) |
+| `project` | no | no | — | `""` (directory routing) |
+| `search_scope` | no | no | — | `"project"` (new installs) |
 | `mirror_native_memory` | no | no | `AI_MEMORY_MIRROR_NATIVE_MEMORY` | `"both"` |
 | `allow_protected_writes` | no | no | `AI_MEMORY_ALLOW_PROTECTED_WRITES` | `false` |
 
 `allow_protected_writes` lets the model's `ai_memory_write` write under `_rules/` and `hermes-memory/`. It is off by default: a `_rules/` page reaches every later session's brief, so text the model was only shown must not be able to plant one.
+
+The **Env Var** column is the schema's `env_var`. `hermes memory setup` saves a secret, and a typed answer for a field without choices that names one, to Hermes' `.env`, where it outranks `ai-memory.json`. Every `AI_MEMORY_*` variable in the table above is read whatever this column says.
 
 **Env Only** fields are never written to `ai-memory.json`. They must be set via environment variables.
 
@@ -297,7 +299,7 @@ When piped (non-interactive), scripts detect the missing TTY, print a warning, a
 | Variable | Used By | Description |
 |---|---|---|
 | `HERMES_HOME` | all scripts | Hermes profile directory (default: `~/.hermes` / `%USERPROFILE%\.hermes`) |
-| `AI_MEMORY_SERVER_URL` | install, update | install: `server_url` written to a new `ai-memory.json` (`install.ps1`: the default for `-ServerUrl`); update: the server the pre-flight check contacts |
+| `AI_MEMORY_SERVER_URL` | install, update | the server the pre-flight check contacts, and the `server_url` written to a new `ai-memory.json` (`install.ps1`: the default for `-ServerUrl`; `update.ps1` writes the default URL instead) |
 | `AI_MEMORY_PLUGIN_REF` | install/update | Release tag to download (default: the latest release) |
 | `REPO_TARBALL_URL` | install/update | Override the download URL; `https://` only, and needs `REPO_SHA256` |
 | `REPO_SHA256` | install/update | Expected sha256 of the `REPO_TARBALL_URL` archive |

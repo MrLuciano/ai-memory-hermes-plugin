@@ -57,13 +57,13 @@ A token over plain `http://` to a host that is not loopback travels unencrypted;
 
 `search_scope` is `global` (every project on the server) or `project` (the resolved workspace/project only). New installs get `project`; an existing file without the key keeps `global`. When the scope cannot be resolved, project mode falls back to the global search so recall never goes dark.
 
-At initialization the plugin takes the session directory from `AI_MEMORY_CWD`, Hermes' `cwd` kwarg, or `agent.runtime_cwd.resolve_agent_cwd()`. It must be absolute and existing; there is no `os.getcwd()` fallback. The nearest `.ai-memory.toml` settings marker at or above it decides the scope, as it does for ai-memory's other clients; a capture-only marker is transparent, so in a monorepo `apps/billing/src` uses `apps/billing/.ai-memory.toml` before the root one.
+At initialization the plugin takes the session directory from `AI_MEMORY_CWD`, Hermes' `cwd` kwarg, or `agent.runtime_cwd.resolve_agent_cwd()`. It must be absolute and existing. The plugin never calls `os.getcwd()` itself, but `resolve_agent_cwd()` falls back to the directory Hermes was launched from. The nearest `.ai-memory.toml` settings marker at or above it decides the scope, as it does for ai-memory's other clients; a capture-only marker is transparent, so in a monorepo `apps/billing/src` uses `apps/billing/.ai-memory.toml` before the root one.
 
 Scope precedence is **explicit > marker > derived**:
 
 - **Explicit:** `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT`, `workspace` / `project` in `ai-memory.json`, or initialization kwargs.
 - **Marker:** `workspace` and `project` from the marker. A settings marker that pins no workspace resolves ai-memory's `default` workspace.
-- **Derived:** with no project pinned, the project comes from the git remote (`upstream`, else `origin`) as the hostless path, lowercased, `/` written as `-`; or `basename(cwd)` without a remote.
+- **Derived:** with no project explicit or pinned, the project comes from the git remote (`upstream`, else `origin`) as the hostless path, lowercased, `/` written as `-`; or `basename(cwd)` without a remote.
 
 Writes, capture, mirroring and handoff consumption need both a workspace and a project, from a marker or an explicit pin; a derived project writes only with an explicit, marker or `default` workspace. Otherwise the session recalls but never writes. Cron and subagent runs never write.
 

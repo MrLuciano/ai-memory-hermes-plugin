@@ -63,11 +63,11 @@ The provider writes to the resolved project. Reads are scoped to that project to
 
 `initialize()` resolves the session directory, then each scope field:
 
-1. **Session directory** — `AI_MEMORY_CWD`, then the Hermes `cwd` kwarg, then `agent.runtime_cwd.resolve_agent_cwd()`. It must be absolute and existing; an invalid `AI_MEMORY_CWD` fails closed, and there is no `os.getcwd()` fallback.
+1. **Session directory** — `AI_MEMORY_CWD`, then the Hermes `cwd` kwarg, then `agent.runtime_cwd.resolve_agent_cwd()`. It must be absolute and existing; an invalid `AI_MEMORY_CWD` fails closed. The plugin never calls `os.getcwd()` itself, but `resolve_agent_cwd()` returns Hermes' configured working directory (the session override, else `TERMINAL_CWD`), else the directory Hermes was launched from.
 2. **Scope** — precedence is **explicit > marker > derived**:
    - Explicit: `ai_memory_workspace` / `project` kwargs, `workspace` / `project` in `$HERMES_HOME/ai-memory.json`, or `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT`.
    - Marker: the nearest `.ai-memory.toml` settings boundary at or above the session directory. A capture-only marker is transparent; the first marker declaring any other setting is the boundary.
-   - Derived: a marker that pins `workspace` but no `project` derives the project from the checkout's git remote (`upstream`, else `origin`), normalized to the hostless repository path, lowercased, with `/` written as `-` (project names never contain `/`), or `basename(cwd)` when there is no valid remote.
+   - Derived: when no project is explicit or pinned by the marker, the project is derived from the checkout's git remote (`upstream`, else `origin`), normalized to the hostless repository path, lowercased, with `/` written as `-` (project names never contain `/`), or `basename(cwd)` when there is no valid remote.
 
 Writes, mirroring, turn/session hooks and handoff consumption require both fields and authorize a `derived` project only when the workspace is `explicit`, `marker` or `default` (a settings marker that pins no workspace resolves ai-memory's `default` workspace). A project that is only the dataclass default (`hermes-default`), or a project derived with no workspace, stays read-only. An unusable directory also stays read-only. A repository needs **either** an `.ai-memory.toml` settings marker **or** an explicit `AI_MEMORY_WORKSPACE` / `AI_MEMORY_PROJECT` pin before the plugin can write memory; without one it is intentionally read-only. The full provenance table is in the [README](../README.md#scope-resolution-and-provenance).
 

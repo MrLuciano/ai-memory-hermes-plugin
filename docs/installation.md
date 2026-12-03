@@ -53,17 +53,19 @@ The script downloads the latest GitHub release, checks it against the release's 
 Common variations:
 
 ```bash
+URL=https://raw.githubusercontent.com/MrLuciano/ai-memory-hermes-plugin/main/scripts/install.sh
+
 # Another server
-AI_MEMORY_SERVER_URL=http://10.0.0.42:49374 bash <(curl -sL .../install.sh)
+AI_MEMORY_SERVER_URL=http://10.0.0.42:49374 bash <(curl -sL "$URL")
 
 # A specific release
-bash <(curl -sL .../install.sh) --ref=v0.3.0
+bash <(curl -sL "$URL") --ref=vX.Y.Z
 
 # Preview only
-bash <(curl -sL .../install.sh) --dry-run
+bash <(curl -sL "$URL") --dry-run
 
 # No prompts (CI)
-FORCE=true bash <(curl -sL .../install.sh)
+FORCE=true bash <(curl -sL "$URL")
 ```
 
 ### From a clone (for development)
@@ -88,7 +90,7 @@ As on Linux, it downloads and verifies the latest release and copies it into `$H
 
 ```powershell
 $env:AI_MEMORY_SERVER_URL = 'http://10.0.0.42:49374'
-$env:AI_MEMORY_PLUGIN_REF = 'v0.3.0'
+$env:AI_MEMORY_PLUGIN_REF = 'vX.Y.Z'
 iex ((Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/MrLuciano/ai-memory-hermes-plugin/main/scripts/install.ps1').Content)
 ```
 
@@ -126,8 +128,6 @@ uv pip install --system httpx          # or: pip install 'httpx>=0.28'
 mkdir -p "$HERMES_HOME/plugins/ai-memory"
 cp -r plugins/memory/ai-memory/* "$HERMES_HOME/plugins/ai-memory/"
 ```
-
-From a clone, `uv pip install --system -e "$PWD"` installs the project and its `httpx` dependency in one step.
 
 A hand install writes no config: the defaults apply (`server_url` `http://127.0.0.1:49374`, `search_scope` `global` until a config file says otherwise). Create `$HERMES_HOME/ai-memory.json` with `"search_scope": "project"`, or run `hermes memory setup`.
 
@@ -175,6 +175,7 @@ The scripts and `hermes ai-memory update` download a GitHub **release**, never a
 
 - **Pin a release:** `--ref=TAG`, `-Ref TAG` or `AI_MEMORY_PLUGIN_REF=TAG`.
 - **Use your own archive:** `REPO_TARBALL_URL` must be `https://` and comes with `REPO_SHA256=<sha256 of the archive>`. Without the checksum it is refused unless you pass `--insecure-skip-verify` / `-InsecureSkipVerify`.
+- **Releases without the files:** a release published before the `release-assets` workflow existed (v0.3.0 and earlier) has no `SHA256SUMS` until a maintainer runs the workflow for it, and the scripts refuse it. Until then, install [from a clone](#from-a-clone-for-development).
 - **What the check proves:** the file is the one the release published. It does not protect against a compromised repository account.
 
 ## Update
@@ -198,7 +199,7 @@ From inside Hermes:
 hermes ai-memory update                # --ref TAG, --insecure-skip-verify
 ```
 
-Every update backs up the current plugin to `$HERMES_HOME/.ai-memory-backups/ai-memory.bak.<timestamp>` (outside `plugins/`, so Hermes does not load it as a second provider) and keeps `ai-memory.json`. With `UPDATE_FROM_LOCAL` / `-FromLocal`, a symlink or junction install stays a link to the clone; without it, the link is replaced by a copy of the downloaded release.
+Every update backs up the current plugin to `$HERMES_HOME/.ai-memory-backups/ai-memory.bak.<timestamp>` (outside `plugins/`, so Hermes does not load it as a second provider) and keeps `ai-memory.json`. With the scripts' `UPDATE_FROM_LOCAL` / `-FromLocal`, a symlink or junction install stays a link to the clone; without it, the link is replaced by a copy of the downloaded release. `hermes ai-memory update` always downloads for a linked install; update a clone with `git pull` instead.
 
 ## Uninstall
 

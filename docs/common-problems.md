@@ -62,7 +62,7 @@ hermes ai-memory config
 
 **Cause:** Older plugin versions may have persisted `api_key` or `auth_token` to the config file in plaintext.
 
-**Fix:** The plugin still reads them, but strips them from the JSON file the next time it saves it (`config-set`, `hermes memory setup`, an update that restores the config). To clean up now:
+**Fix:** The plugin still reads them, but strips them from the JSON file the next time it saves it (`config-set`, `hermes memory setup`, or `hermes ai-memory update` restoring it; the update scripts restore it as is). To clean up now:
 
 ```bash
 # Check if secrets exist in the config
@@ -174,10 +174,10 @@ REMOVE_CONFIG=true bash scripts/uninstall.sh
 
 ```bash
 # Option 1: pass --yes
-bash <(curl -sL .../install.sh) --yes
+bash <(curl -sL https://raw.githubusercontent.com/MrLuciano/ai-memory-hermes-plugin/main/scripts/install.sh) --yes
 
 # Option 2: set FORCE=true
-FORCE=true bash <(curl -sL .../install.sh)
+FORCE=true bash <(curl -sL https://raw.githubusercontent.com/MrLuciano/ai-memory-hermes-plugin/main/scripts/install.sh)
 ```
 
 For automation (CI/CD), always use `FORCE=true` or `--yes`/`-Yes`.
@@ -232,7 +232,7 @@ curl -sL https://raw.githubusercontent.com/MrLuciano/ai-memory-hermes-plugin/mai
 **Check:**
 ```bash
 ls "$HERMES_HOME/plugins/ai-memory/"
-# Should show: __init__.py provider.py client.py config.py cli.py spool.py plugin.yaml
+# Should show: __init__.py plugin.yaml provider.py client.py config.py cli.py spool.py README.md
 hermes plugins list | grep ai-memory
 ```
 
@@ -295,7 +295,7 @@ If the warning is not visible, inspect the already initialized provider's `scope
 
 **Check:** From a normal session startup, read the INFO line containing `ai-memory scope:`, or inspect `scope_diagnostics()` on the initialized provider: `cwd_received`, `cwd_source`, `workspace`, `project`, `workspace_source`, `project_source`, `scope_known`, `writes_allowed`.
 
-**Fix:** Provide an absolute, existing session directory (`AI_MEMORY_CWD` overrides the Hermes `cwd` kwarg and `resolve_agent_cwd()`), or pin `workspace`/`project` explicitly. The plugin never falls back to `os.getcwd()`.
+**Fix:** Provide an absolute, existing session directory (`AI_MEMORY_CWD` overrides the Hermes `cwd` kwarg and `resolve_agent_cwd()`), or pin `workspace`/`project` explicitly. The plugin never calls `os.getcwd()` itself; `resolve_agent_cwd()` returns Hermes' configured working directory (the session override, else `TERMINAL_CWD`), else the directory Hermes was launched from, so set `AI_MEMORY_CWD` when Hermes starts elsewhere.
 
 ### Memory Not Mirroring
 

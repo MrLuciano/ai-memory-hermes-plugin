@@ -582,8 +582,9 @@ class AiMemoryClient:
         # and the observation in one transaction, so a replay of a spooled
         # event is recognised instead of stored twice
         # (docs/external-lifecycle.md: "Stable retry identity"). The key is
-        # derived from stable event identity only - never from prompt content -
-        # and is carried in the query so it survives the spool round trip.
+        # random per event (see _ingest_key) - never derived from prompt
+        # content - and is carried in the query so it survives the spool
+        # round trip.
         ingest_key = self._ingest_key(event, session_id)
         if ingest_key:
             params["ingest_key"] = ingest_key

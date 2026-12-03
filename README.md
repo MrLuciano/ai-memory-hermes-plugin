@@ -121,7 +121,7 @@ Hermes only adds `cwd` to the provider initialization kwargs when `agent.session
 2. the `cwd` kwarg from Hermes
 3. `agent.runtime_cwd.resolve_agent_cwd()` (guarded import; unavailable when Hermes is not importable)
 
-The directory must be absolute and existing. The plugin never falls back to `os.getcwd()`, and an invalid `AI_MEMORY_CWD` fails closed rather than falling through to another directory. `scope_diagnostics()["cwd_source"]` reports which path was used: `environment`, `kwargs`, `runtime`, or empty when nothing resolved.
+The directory must be absolute and existing. The plugin never calls `os.getcwd()` itself, but `resolve_agent_cwd()` returns Hermes' configured working directory (the session override, else `TERMINAL_CWD`), else the directory Hermes was launched from. An invalid `AI_MEMORY_CWD` fails closed rather than falling through to another directory. `scope_diagnostics()["cwd_source"]` reports which path was used: `environment`, `kwargs`, `runtime`, or empty when nothing resolved.
 
 ### Scope resolution and provenance
 
@@ -130,7 +130,7 @@ The directory must be absolute and existing. The plugin never falls back to `os.
 - **Explicit** — `workspace`/`project` in `ai-memory.json`, `AI_MEMORY_WORKSPACE`/`AI_MEMORY_PROJECT`, or initialization kwargs.
 - **Marker** — the nearest `.ai-memory.toml` settings boundary at or above the session directory. A capture-only marker is transparent; the first marker that declares any other setting is the boundary, so an outer project does not leak through a `[briefing]`-only or otherwise settings-bearing marker.
 - **Default** — a settings marker that pins no `workspace` resolves ai-memory's `default` workspace, the scope the native hook clients produce.
-- **Derived** — when the marker pins `workspace` but no `project`, the project comes from the checkout's git remote (`upstream`, else `origin`), normalized to the hostless repository path, lowercased, with `/` written as `-` (`git@github.com:acme/movvia.git` → `acme-movvia`; project names never contain `/`). With no valid remote, `basename(cwd)` is used.
+- **Derived** — when no project is explicit or pinned by the marker, the project comes from the checkout's git remote (`upstream`, else `origin`), normalized to the hostless repository path, lowercased, with `/` written as `-` (`git@github.com:acme/movvia.git` → `acme-movvia`; project names never contain `/`). With no valid remote, `basename(cwd)` is used.
 
 Writes, mirroring, turn/session hooks and handoff consumption are authorized only when workspace and project both resolve non-empty and:
 
@@ -165,7 +165,7 @@ workspace/project in $HERMES_HOME/ai-memory.json.
 
 It appears only where the change matters — a derived project that is actually being written to. A pinned project, or an unmarked directory that stays read-only, produces no warning.
 
-**Changing folders during an existing session does not update this provider's scope.** Start a new provider/session initialized with the target directory; switching the session ID alone is insufficient. The plugin resolves the session directory at initialization (see [Session directory](#session-directory)) and never infers it from `os.getcwd()`. See [Scope Resolution](docs/reference.md#scope-resolution).
+**Changing folders during an existing session does not update this provider's scope.** Start a new provider/session initialized with the target directory; switching the session ID alone is insufficient. The plugin resolves the session directory at initialization (see [Session directory](#session-directory)) and does not follow later directory changes. See [Scope Resolution](docs/reference.md#scope-resolution).
 
 ### Legacy scope defaults and explicit overrides
 
@@ -181,7 +181,7 @@ For automatic folder routing, set `hermes ai-memory config-set search_scope proj
 
 `api_key` and `auth_token` are treated as **env-only secrets**:
 - They are **never written** to `ai-memory.json` by `save_config()` or `hermes memory setup`
-- If they already exist in the JSON file (e.g. from a previous version), they are still read, but **stripped the next time the file is saved** (`config-set`, `hermes memory setup`, an update that restores the config)
+- If they already exist in the JSON file (e.g. from a previous version), they are still read, but **stripped the next time the plugin saves the file** (`config-set`, `hermes memory setup`, or `hermes ai-memory update` restoring it; the update scripts restore it as is)
 - `config-set auth_token …` does not print the value back
 - The client logs a warning when a token is configured and `server_url` is plain `http://` to a host that is not loopback
 - Set them via environment variables and add to your shell profile or systemd environment:
@@ -292,7 +292,7 @@ The full guide is [docs/installation.md](docs/installation.md): prerequisites, t
 | Linux/macOS | [`scripts/install.sh`](scripts/install.sh) | [`scripts/update.sh`](scripts/update.sh) | [`scripts/uninstall.sh`](scripts/uninstall.sh) |
 | Windows | [`scripts/install.ps1`](scripts/install.ps1) | [`scripts/update.ps1`](scripts/update.ps1) | [`scripts/uninstall.ps1`](scripts/uninstall.ps1) |
 
-The scripts download the latest GitHub release and check it against its `SHA256SUMS` (`--ref=TAG` / `-Ref TAG` pins one). Run from a clone, they link the plugin to it instead. All of them take `--dry-run` / `-DryRun` and `--yes` / `-Yes`. Inside Hermes, `hermes ai-memory update` does the same verified update.
+The scripts download the latest GitHub release and check it against its `SHA256SUMS` (`--ref=TAG` / `-Ref TAG` pins one). A release published before the `release-assets` workflow (v0.3.0 and earlier) has no checksums until the workflow is run for it; install from a clone until then. Run from a clone, they link the plugin to it instead. All of them take `--dry-run` / `-DryRun` and `--yes` / `-Yes`. Inside Hermes, `hermes ai-memory update` does the same verified update.
 
 Windows one-liner:
 
