@@ -1,6 +1,8 @@
 
 # Hermes Memory Provider Plugin for ai-memory
 
+> **Historical record.** The research and design written before the plugin existed, kept as written. Its endpoints (port 3113, `/api/v1/*`), environment variables, profile-named projects and code sketches are not what the plugin does. For current behaviour see the [README](../../README.md), the [usage guide](../guide.md) and the [reference](../reference.md); for the upstream contracts it follows, [compatibility](../compatibility.md).
+
 > Research + implementation guide for connecting [ai-memory](https://github.com/akitaonrails/ai-memory) to Hermes Agent as a first-class memory provider plugin.
 
 **Status**: Research complete. `ai-memory` is not a built-in Hermes provider, but it can be integrated via the `MemoryProvider` plugin interface or via MCP. This document covers the native plugin route.
@@ -28,7 +30,7 @@ Hermes Agent ships with a plugin interface for external memory backends. Native 
 - Automatic `prefetch()` before every model turn
 - Automatic `sync_turn()` after each completed turn
 - `on_session_end()` for final extraction
-- `on_pre_compress()` to preserve insights before context compaction (implemented by this plugin: it sends ai-memory's `pre-compact` event)
+- `on_pre_compress()` to preserve insights before context compaction
 - `system_prompt_block()` injection
 - Profile isolation via `$HERMES_HOME`
 
@@ -231,12 +233,10 @@ class AiMemoryProvider(MemoryProvider):
             "session_id": self.session_id,
         }).encode())
 
-    def on_pre_compress(self, messages) -> str:
+    def on_pre_compress(self, messages) -> None:
         """Save insights before Hermes discards context."""
-        # The shipped provider sends ai-memory's `pre-compact` hook event with
-        # the session id only; the server rebuilds sessions/<id>.md from the
-        # observations it already holds. Returns "" (no summary-prompt text).
-        return ""
+        # Optional: nothing, or push a summary to ai-memory
+        pass
 
     def on_memory_write(self, action: str, target: str, content: str) -> None:
         """Mirror built-in MEMORY.md writes to ai-memory wiki."""

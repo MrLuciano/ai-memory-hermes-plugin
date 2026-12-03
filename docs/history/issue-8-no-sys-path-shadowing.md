@@ -1,5 +1,7 @@
 # Issue #8 — Bare-name sibling imports shadow Hermes's own modules
 
+> **Historical record** of how issue #8 was diagnosed and fixed, kept as written. Code and upstream references are as of that fix. For current behaviour see the [README](../../README.md), the [usage guide](../guide.md) and the [reference](../reference.md).
+
 **Status:** fixed in `v0.2.2` (`63413fc`, merged as PR #16).
 
 ## The defect

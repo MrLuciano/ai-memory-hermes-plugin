@@ -49,10 +49,15 @@ plugins/memory/ai-memory/
 
 ## Docs
 Keep documentation updated whenever we have code changed by fixing bugs or adding features.
-- [README.md](README.md) — overview, features, quick start
+- [README.md](README.md) — overview, features, quick start, credits
+- [docs/README.md](docs/README.md) — index of all docs
+- [docs/installation.md](docs/installation.md) — install, activate, update, uninstall
 - [docs/guide.md](docs/guide.md) — detailed usage, lifecycle, tool guide
 - [docs/reference.md](docs/reference.md) — full API reference (config, client, provider, CLI)
 - [docs/common-problems.md](docs/common-problems.md) — troubleshooting
+- [docs/compatibility.md](docs/compatibility.md) — ai-memory and Hermes contracts; update it when upstream changes
+- [docs/history/](docs/history/) — historical records, kept as written
+- [plugins/memory/ai-memory/README.md](plugins/memory/ai-memory/README.md) — ships inside the plugin folder; absolute links only
 - [CHANGELOG.md](CHANGELOG.md) — version history
 
 ## Project info

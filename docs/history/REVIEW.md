@@ -13,6 +13,8 @@ findings_new:
   info: 2 (both resolved)
 ---
 
+> **Historical record.** The code review of v0.1.0 (July 2026), kept as written. Much of the code it describes has changed since: `is_available()` checks `server_url`, the `sys.path` insert is gone (#8), and `plugin.yaml` has neither `entry_point` nor hooks. For current behaviour see the [README](../../README.md), the [usage guide](../guide.md) and the [reference](../reference.md).
+
 # Phase 6: Code Review Report — ai-memory-hermes-plugin v0.1.0 (Final)
 
 **Reviewed:** 2026-07-03T12:00:00Z

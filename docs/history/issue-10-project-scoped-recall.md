@@ -1,5 +1,7 @@
 # Issue #10 — `search_scope` defaults to "global"
 
+> **Historical record** of how issue #10 was diagnosed and fixed, kept as written. Code and upstream references are as of that fix. For current behaviour see the [README](../../README.md), the [usage guide](../guide.md) and the [reference](../reference.md).
+
 **Status:** fixed in `v0.2.2` (`49bead7`, merged as PR #17).
 
 ## The defect

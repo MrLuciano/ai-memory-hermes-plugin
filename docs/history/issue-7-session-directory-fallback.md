@@ -1,5 +1,7 @@
 # Issue #7 — Hermes CLI and `hermes -z` sessions get no project scope
 
+> **Historical record** of how issue #7 was diagnosed and fixed, kept as written. Code and upstream references are as of that fix. For current behaviour see the [README](../../README.md), the [usage guide](../guide.md) and the [reference](../reference.md).
+
 **Status:** fixed in `v0.2.0` (`e11b86f`, merged as PR #15).
 
 ## The defect

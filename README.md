@@ -304,6 +304,7 @@ powershell -c "iex ((Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/M
 
 - [Hermes Memory Provider Plugin docs](https://hermes-agent.nousresearch.com/docs/developer-guide/memory-provider-plugin)
 - [ai-memory repository](https://github.com/akitaonrails/ai-memory)
+- [docs/README.md](docs/README.md) — index of all documentation
 - [docs/installation.md](docs/installation.md) — install, update, uninstall
 - [docs/guide.md](docs/guide.md) — usage guide
 - [docs/reference.md](docs/reference.md) — full API reference
