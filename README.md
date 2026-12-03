@@ -310,3 +310,23 @@ powershell -c "iex ((Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/M
 - [docs/reference.md](docs/reference.md) — full API reference
 - [docs/compatibility.md](docs/compatibility.md) — what the plugin relies on in ai-memory and Hermes
 - [docs/common-problems.md](docs/common-problems.md) — troubleshooting
+
+## Credits
+
+This plugin connects two projects and owes them everything it does:
+
+- **[ai-memory](https://github.com/akitaonrails/ai-memory)** by [@akitaonrails](https://github.com/akitaonrails) — the memory server, its wiki, hooks, handoffs and `.ai-memory.toml` markers.
+- **[Hermes Agent](https://github.com/NousResearch/hermes-agent)** by [Nous Research](https://github.com/NousResearch) — the agent and its memory-provider plugin interface.
+
+Contributions to this repository:
+
+| Contributor | Contribution |
+|---|---|
+| [@jeantody](https://github.com/jeantody) | Support for the ai-memory 1.17 API responses ([#1](https://github.com/MrLuciano/ai-memory-hermes-plugin/pull/1)) |
+| [@Tanasa25P](https://github.com/Tanasa25P) | Support for the ai-memory 1.28 API and the Hermes memory lifecycle ([#2](https://github.com/MrLuciano/ai-memory-hermes-plugin/pull/2)); a Windows installer that parses in PowerShell 5.1 ([#3](https://github.com/MrLuciano/ai-memory-hermes-plugin/pull/3)) |
+| [@caminhar-deus](https://github.com/caminhar-deus) | Alignment with the Hermes memory lifecycle and project scope ([#4](https://github.com/MrLuciano/ai-memory-hermes-plugin/pull/4)) |
+| [@sigismundo03](https://github.com/sigismundo03) | Isolated project memory scope and asynchronous recall ([#5](https://github.com/MrLuciano/ai-memory-hermes-plugin/pull/5)) |
+| [@Apollyon81](https://github.com/Apollyon81) | Forwarding the marker's `[briefing]` opt-in on the session-start handoff ([#6](https://github.com/MrLuciano/ai-memory-hermes-plugin/pull/6)) |
+| [@fabiomotta0311](https://github.com/fabiomotta0311) | Windows installers that find the archive root and print their errors ([#13](https://github.com/MrLuciano/ai-memory-hermes-plugin/pull/13), [#14](https://github.com/MrLuciano/ai-memory-hermes-plugin/pull/14)); reports that shaped release pinning, project-scoped recall and the mirror setting ([#10](https://github.com/MrLuciano/ai-memory-hermes-plugin/issues/10), [#11](https://github.com/MrLuciano/ai-memory-hermes-plugin/issues/11), [#12](https://github.com/MrLuciano/ai-memory-hermes-plugin/issues/12)) |
+| [@mrnicholasbcarter-code](https://github.com/mrnicholasbcarter-code) | Reports of the missing session directory, `sys.path` shadowing and lost hook events ([#7](https://github.com/MrLuciano/ai-memory-hermes-plugin/issues/7), [#8](https://github.com/MrLuciano/ai-memory-hermes-plugin/issues/8), [#9](https://github.com/MrLuciano/ai-memory-hermes-plugin/issues/9)) |
+| [@EmanuelNog](https://github.com/EmanuelNog) | [A fork](https://github.com/EmanuelNog/ai-memory-hermes-plugin) whose ideas were ported in [#26](https://github.com/MrLuciano/ai-memory-hermes-plugin/pull/26): pre-compact checkpoints, canonical page paths, verified writes, scope-labelled recall and tool failures as results |
