@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.1] — 2026-12-02
+
 ### Development (review #30)
 
 - The plugin's own source was never type-checked: `mypy tests` only reaches what the tests import, and the plugin directory's dash makes it impossible to name to mypy directly. `scripts/typecheck_plugin.py` copies it into a temporary package and runs `mypy --strict` on it (`uv run python scripts/typecheck_plugin.py`). The two real errors it found are fixed: `register(ctx)` declared `ctx: object` and then called a method on it, and `AiMemoryClient.status()` returned the untyped JSON as is.

@@ -61,6 +61,6 @@ Keep documentation updated whenever we have code changed by fixing bugs or addin
 - [CHANGELOG.md](CHANGELOG.md) — version history
 
 ## Project info
-- **Version:** 0.3.0
+- **Version:** 0.3.1
 - **Branch:** main
 - **Remote:** https://github.com/MrLuciano/ai-memory-hermes-plugin.git

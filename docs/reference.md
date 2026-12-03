@@ -239,7 +239,7 @@ Downloads the latest GitHub release (or tag `--ref` / `AI_MEMORY_PLUGIN_REF`) as
 
 ```yaml
 name: ai-memory
-version: 0.3.0
+version: 0.3.1
 description: "ai-memory wiki-backed long-term memory provider"
 kind: exclusive
 python_dependencies:
