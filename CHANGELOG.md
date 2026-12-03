@@ -45,6 +45,7 @@
 - The README that ships inside the plugin folder covers the current features: the commands, the environment variables, protected paths, the fenced handoff, the marker mismatch warning, `pre-compact`, the spool, whole-file mirroring and the 15 s shutdown cap. Its links are absolute, since the folder is copied into `$HERMES_HOME`.
 - Historical records moved to `docs/history/`, each with a banner saying it describes the code as it was: the v0.1.0 review, the pre-implementation design (with a later partial edit reverted, so it reads as written), and the write-ups for issues #7, #8, #10 and #11. The #11 write-up named the wrong release; it shipped in 0.2.3. A new `docs/README.md` indexes every document.
 - The README credits ai-memory and Hermes Agent, every contributor whose pull request was merged, the reporters whose issues shaped the plugin, and the fork whose ideas were ported in #26.
+- The 0.2.3 entry had two `Added` headings; they are merged, with no text changed.
 - Activation is described as Hermes 0.23.6 does it: a memory provider loads from `memory.provider` alone, and `hermes plugins enable` is optional unless the plugin was disabled. `hermes ai-memory …` exists only while ai-memory is the active provider.
 - Docs corrected against the code. Project-mode search with an unknown scope falls back to global; it never returns nothing. A settings marker that pins no workspace resolves ai-memory's `default` workspace and can write. The hook spool is documented: location, `0700`/`0600` permissions, replay, the 7-day / 5-refusal limits, and the fact that uninstalling leaves it behind. The reference gains `mirror_native_memory`, `allow_protected_writes`, the routing params sent with the handoff fetch, and the right scope for `DRY_RUN`, `REMOVE_CONFIG` and `UPDATE_FROM_LOCAL`. The guide no longer shows commands that cannot run (`python -m plugins.memory.ai_memory.cli`, `ptw`, `--ref=v0.3.1`) or a per-profile `hermes-<profile>` project that never writes, and it says Hermes reports a missing `httpx` rather than installing it.
 
@@ -110,14 +111,11 @@
 ### Added
 
 - Hook events that could not be delivered are spooled on disk and drained through `POST /hook/batch`. ai-memory answers `POST /hook` with 202 *before* it persists, so an event lost between the 202 and the write — or sent while the server was down — was simply gone. The spool lives in the Hermes profile directory beside the plugin's own config; the bearer token is never written to disk, but resolved from the live config at drain time. A transport failure charges no attempt: the event stays spooled and the next drain retries, and only an item the server actually refused counts against the budget. Events expire after a week, or after five refusals.
+- `mirror_native_memory` selects which native memory stores are mirrored into the wiki: `both` (default), `memory`, `user` or `none`. `USER.md` holds personal, cross-project memory, and mirroring it into whichever project is active puts personal notes into a project wiki that may be shared with a team or a client, duplicating the entry across every project Hermes was in when it changed. Set `mirror_native_memory` to `memory` or `none` to keep personal notes out of project wikis. An unrecognised target is not mirrored.
 
 ### Documentation
 
 - Recorded the resolution of issues #7, #8, #10 and #11 in `docs/`: the session-directory fallback, the `sys.path` shadowing fix, the project-scoped recall default and the `mirror_native_memory` config key. Each document states the defect, the fix, the upstream contract it relies on and how it was verified.
-
-### Added
-
-- `mirror_native_memory` selects which native memory stores are mirrored into the wiki: `both` (default), `memory`, `user` or `none`. `USER.md` holds personal, cross-project memory, and mirroring it into whichever project is active puts personal notes into a project wiki that may be shared with a team or a client, duplicating the entry across every project Hermes was in when it changed. Set `mirror_native_memory` to `memory` or `none` to keep personal notes out of project wikis. An unrecognised target is not mirrored.
 
 ## [0.2.2] — 2026-12-02
 
