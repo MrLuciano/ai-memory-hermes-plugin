@@ -5,13 +5,18 @@
 # incomplete ValueError fix shipped with two of its own regression tests red:
 # nothing executed them. Windows is in the matrix because the plugin's scope
 # resolution reads `.git` metadata and `.ai-memory.toml` paths, where Windows
-# path semantics differ (a NUL survives `Path.resolve()` there).
+# path semantics differ (a NUL survives `Path.resolve()` there,
+# and on Python 3.13+ the read that follows raises ValueError).
 name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -25,7 +30,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python: ["3.10", "3.13"]
+        python: ["3.10", "3.13", "3.14"]
 
     steps:
       - uses: actions/checkout@v4

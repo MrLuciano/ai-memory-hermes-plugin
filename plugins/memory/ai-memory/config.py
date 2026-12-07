@@ -649,31 +649,17 @@ def _read_marker_text(path: Path) -> str:
         return ""
 
 
-def _is_checkout(directory: Path) -> bool:
-    """Whether *directory* is a checkout root, as git judges it.
-
-    A ``.git`` entry is not proof: a failed ``git init`` or an interrupted
-    clone leaves one behind that git itself refuses (measured: ``$HOME/.git``
-    with only ``hooks/`` and ``info/``). A real git directory holds ``HEAD``;
-    a worktree/submodule ``.git`` file is a ``gitdir:`` pointer.
-    """
-    dotgit = directory / ".git"
-    try:
-        if dotgit.is_dir():
-            return (dotgit / "HEAD").exists()
-        if dotgit.is_file():
-            pointer = dotgit.read_text(encoding="utf-8", errors="replace")
-            return pointer.lstrip().lower().startswith("gitdir:")
-    except OSError:
-        return False
-    return False
-
-
 def _checkout_root(start: Path) -> Path | None:
-    """Nearest ancestor that is a real checkout (``.git`` directory or file)."""
+    """Nearest ancestor holding a ``.git`` entry (directory *or* file).
+
+    Mirrors ai-memory's ``checkout_root`` (crates/ai-memory-cli/src/marker.rs:1422
+    at v3.6.7): any ``.git`` that exists counts, even one git itself refuses.
+    A stricter test here would make Hermes resolve a different project than
+    ai-memory's other hook clients in the same directory.
+    """
     for directory in (start, *start.parents):
         try:
-            if _is_checkout(directory):
+            if (directory / ".git").exists():
                 return directory
         except OSError:
             continue

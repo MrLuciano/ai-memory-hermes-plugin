@@ -2,15 +2,15 @@
 
 ## [Unreleased]
 
-### Fixed (audit of 0.3.1)
+### Fixed (#32, #33)
 
-- A stray `.git` entry is no longer treated as a checkout root. `_checkout_root` accepted any `.git` directory, so a partial one — a failed `git init`, an interrupted clone, a directory a tool happened to run in — bounded the marker walk and supplied a remote for paths that are in no repository. Measured on a real profile: `$HOME/.git` held only `hooks/` and `info/`, `git rev-parse` answered "not a git repository", and every walk from outside `$HOME` stopped there and read an unrelated parent marker. A `.git` directory now needs `HEAD`, and a `.git` file must be a `gitdir:` pointer, which is the shape git itself accepts.
-- Malformed `.git` metadata can no longer abort `initialize()`. The reads of repository-controlled paths now handle `ValueError` as well as `OSError`: `Path.resolve()` lets a NUL component through on Windows, so the read that followed raised `ValueError` out of `resolve_scope()` and killed the provider at session start. Two of the repository's own regression tests (`test_malformed_gitdir_line_falls_back_without_crashing`, `test_provider_initializes_with_a_malformed_gitdir`) failed on Windows before this. `_resolve_scope` separately degrades to the explicit values — fail-closed when there are none — if resolution raises `OSError`/`ValueError`, since Hermes cannot recover from a provider whose `initialize()` raises; a logic error still surfaces.
-- The walk-boundary tests are platform-independent: the no-checkout branch stubs the checkout lookup so a temp tree that happens to sit inside a checkout cannot change the result, and the fixtures that mean "this is a checkout root" create a real `.git/HEAD` rather than an empty `.git` directory.
+- Malformed `.git` metadata can no longer abort `initialize()` on Windows with Python 3.13 or newer. There `Path.resolve()` lets a NUL component through and the read that follows raises `ValueError`, which escaped `resolve_scope()` because only `OSError` was caught; `test_malformed_gitdir_line_falls_back_without_crashing` and `test_provider_initializes_with_a_malformed_gitdir` failed on that platform in 0.3.1. The reads of repository-controlled paths now handle `ValueError` too, and `_resolve_scope` falls back to the explicit values — fail-closed when there are none — if resolution raises `OSError` or `ValueError`, since Hermes cannot recover from a provider whose `initialize()` raises; a logic error still surfaces. Thanks to [@smerther-create](https://github.com/smerther-create) ([#32](https://github.com/MrLuciano/ai-memory-hermes-plugin/pull/32)).
+- The outside-`$HOME` "no checkout" test stubs the checkout lookup, so a temp tree that happens to sit inside a checkout cannot change its result; fixtures that mean "checkout root" create a real `.git/HEAD`.
+- The checkout-root rule stays identical to ai-memory's: any `.git` entry that exists bounds the marker walk, even one git refuses (`checkout_root`, `marker.rs:1422` at v3.6.7). #32 proposed requiring `HEAD` or a `gitdir:` pointer; #33 keeps upstream's rule so Hermes and ai-memory's other hook clients resolve the same project in the same directory, with a test that pins it.
 
 ### Development
 
-- CI (`.github/workflows/ci.yml`) runs `ruff check .`, `mypy tests`, `scripts/typecheck_plugin.py` and `pytest --cov` on Ubuntu and Windows for Python 3.10 and 3.13. The gates were documented in `AGENTS.md` but never executed anywhere, which is how the failures above reached a release.
+- CI (`.github/workflows/ci.yml`) runs `ruff check .`, `mypy tests`, `scripts/typecheck_plugin.py` and `pytest --cov` on Ubuntu and Windows for Python 3.10, 3.13 and 3.14, with a read-only token, on pull requests and on pushes to `main`. The gates were documented in `AGENTS.md` but never executed anywhere, which is how the Windows failure above reached a release.
 
 ## [0.3.1] — 2026-12-02
 
