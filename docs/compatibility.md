@@ -40,6 +40,7 @@ The plugin sits between two projects it does not control: [Hermes Agent](https:/
 | A settings marker that pins no workspace resolves the server's `default` workspace | `crates/ai-memory-core/src/lib.rs:45` (`DEFAULT_WORKSPACE_NAME`) | `resolve_scope` returns workspace `default` with source `default`, which may write |
 | The handoff delivery flag is read **outside** `[recovery]`; the recovery flag inside it (both are `deliver_on_session_start`) | `crates/ai-memory-cli/src/commands/hook_capture.rs:850`, `marker.rs:1511` | `marker_routing` reads them the same way |
 | Clients forward the marker's routing params (`project_strategy`, `drop_subagent`, `default_global`, `briefing`, `briefing_budget`, `profile_contribute`, `profile_consume`, `default_result_limit`, `min_relevance`, `handoff`, `recovery`, identity) on hook and handoff requests; the delivery flags are honoured only when the client sends them | `docs/marker-file.md` ("hook capture and handoff lookup send the same … query params") | `marker_routing` builds them; `send_hook` and `fetch_handoff` forward them |
+| The walk stops at `$HOME` for a directory inside it; outside `$HOME`, at the nearest directory holding a `.git` entry (any that exists, file or directory), else at `cwd` itself | `crates/ai-memory-cli/src/marker.rs:974-1039` (`find_marker_with_home`), `marker.rs:1422` (`checkout_root`) | `config._marker_walk_boundary` and `_checkout_root` use the same rule, so Hermes and the other hook clients resolve the same project |
 | A marker is read line by line as UTF-8 with an optional BOM | `marker.rs` | the same, so a BOM does not hide `workspace` |
 
 ## Hermes Agent
@@ -77,7 +78,8 @@ Not adopted yet, from Hermes v0.23.6: the `resumed` init kwarg, `on_turn_start(p
 | 0.2.3 | Hook spool drained through `/hook/batch`; `mirror_native_memory` | #9, #11, #18, #19 |
 | 0.2.4 | ai-memory 3.6.7 and Hermes 0.23.6: `register_cli(parser)`, the full marker boundary key set, the `default` workspace, batch acks read on 429, `ingest_key`, forwarded marker routing params, decoded snippets | #24, #25 |
 | 0.3.0 | `pre-compact` checkpoints, canonical page paths, verified writes that keep a pin, scope-labelled recall, tool failures as results (ported from the EmanuelNog fork) | #26, #27, #28, #29 |
-| Unreleased | Routing read from the marker the walk found; handoff flag outside `[recovery]`; random `ingest_key`; whole-file mirror for per-entry `on_memory_write`; fenced handoff | #30, #31 |
+| 0.3.1 | Routing read from the marker the walk found; handoff flag outside `[recovery]`; random `ingest_key`; whole-file mirror for per-entry `on_memory_write`; fenced handoff | #30, #31 |
+| Unreleased | Malformed `.git` metadata no longer aborts initialization on Windows with Python 3.13+; the checkout-root rule kept identical to upstream's; CI on Ubuntu and Windows | #32, #33 |
 
 The [changelog](../CHANGELOG.md) has the detail of each.
 

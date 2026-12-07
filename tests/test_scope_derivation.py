@@ -500,18 +500,18 @@ def test_inside_home_stops_at_home(fake_home: Path) -> None:
     assert marker_scope(str(nested)) == {"workspace": "acme", "project": "src"}
 
 
-def test_a_stray_git_entry_is_not_a_checkout_root(fake_home: Path) -> None:
-    """A ``.git`` that git itself refuses must not bound the walk.
+def test_any_git_entry_is_a_checkout_root_like_upstream(fake_home: Path) -> None:
+    """Every ``.git`` shape bounds the walk, as ai-memory's ``checkout_root`` does.
 
-    Measured on a real profile: ``$HOME/.git`` held only ``hooks/`` and
-    ``info/``, ``git rev-parse`` answered "not a git repository", yet every
-    outside-``$HOME`` walk stopped there and read an unrelated parent marker.
+    Upstream (marker.rs:1422 at v3.6.7) only checks that ``.git`` exists, so a
+    leftover one git refuses still counts. Matching it keeps Hermes and the
+    other hook clients on the same project in the same directory.
     """
     import config as config_module
 
     stray = fake_home.parent / "outside" / "stray"
     (stray / ".git").mkdir(parents=True)
-    assert config_module._checkout_root(stray) is None
+    assert config_module._checkout_root(stray) == stray
 
     real = fake_home.parent / "outside" / "real"
     (real / ".git").mkdir(parents=True)
