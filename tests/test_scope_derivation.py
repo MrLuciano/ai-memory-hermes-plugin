@@ -447,6 +447,7 @@ def test_outside_home_walk_stops_at_the_checkout_root(fake_home: Path) -> None:
     outer = fake_home.parent / "outside"
     repo = outer / "repo"
     (repo / ".git").mkdir(parents=True)
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     _marker(outer, 'project = "leaked"\n')
     nested = repo / "sub"
     nested.mkdir()
@@ -457,7 +458,15 @@ def test_outside_home_walk_stops_at_the_checkout_root(fake_home: Path) -> None:
     assert marker_scope(str(nested)) == {"workspace": "inside", "project": "sub"}
 
 
-def test_outside_home_non_git_directory_checks_only_cwd(fake_home: Path) -> None:
+def test_outside_home_non_git_directory_checks_only_cwd(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import config as config_module
+
+    # Whether the temp tree happens to sit under a real checkout depends on
+    # the machine (on Windows it is inside the profile), and this test is about
+    # the no-checkout branch: stub the lookup so the verdict is deterministic.
+    monkeypatch.setattr(config_module, "_checkout_root", lambda start: None)
     plain = fake_home.parent / "outside" / "plain"
     nested = plain / "sub"
     nested.mkdir(parents=True)
@@ -489,6 +498,55 @@ def test_inside_home_stops_at_home(fake_home: Path) -> None:
     nested.mkdir()
 
     assert marker_scope(str(nested)) == {"workspace": "acme", "project": "src"}
+
+
+def test_a_stray_git_entry_is_not_a_checkout_root(fake_home: Path) -> None:
+    """A ``.git`` that git itself refuses must not bound the walk.
+
+    Measured on a real profile: ``$HOME/.git`` held only ``hooks/`` and
+    ``info/``, ``git rev-parse`` answered "not a git repository", yet every
+    outside-``$HOME`` walk stopped there and read an unrelated parent marker.
+    """
+    import config as config_module
+
+    stray = fake_home.parent / "outside" / "stray"
+    (stray / ".git").mkdir(parents=True)
+    assert config_module._checkout_root(stray) is None
+
+    real = fake_home.parent / "outside" / "real"
+    (real / ".git").mkdir(parents=True)
+    (real / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    assert config_module._checkout_root(real) == real
+
+    worktree = fake_home.parent / "outside" / "worktree"
+    worktree.mkdir(parents=True)
+    (worktree / ".git").write_text(
+        "gitdir: /elsewhere/.git/worktrees/worktree\n", encoding="utf-8"
+    )
+    assert config_module._checkout_root(worktree) == worktree
+
+
+def test_provider_initializes_when_scope_resolution_fails(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A raising resolver leaves the provider fail-closed, never broken."""
+    import provider as provider_module
+    from provider import AiMemoryProvider
+
+    def boom(*args: object, **kwargs: object) -> dict[str, object]:
+        raise ValueError("bad marker")
+
+    monkeypatch.setattr(provider_module, "resolve_scope", boom)
+    monkeypatch.delenv("AI_MEMORY_CWD", raising=False)
+    repo = fake_home / "repo"
+    repo.mkdir()
+
+    provider = AiMemoryProvider()
+    provider.initialize("session", cwd=str(repo))
+
+    diagnostics = provider.scope_diagnostics()
+    assert diagnostics["scope_known"] is False
+    assert diagnostics["writes_allowed"] is False
 
 
 # ------------------------------------------- marker naming another project (S2)

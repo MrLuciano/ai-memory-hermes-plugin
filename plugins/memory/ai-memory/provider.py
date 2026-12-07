@@ -415,11 +415,22 @@ class AiMemoryProvider(MemoryProvider):
             and self._config.project == base.project
         )
 
-        resolved = resolve_scope(
-            self._cwd,
-            explicit_workspace=explicit_workspace,
-            explicit_project=explicit_project,
-        )
+        try:
+            resolved = resolve_scope(
+                self._cwd,
+                explicit_workspace=explicit_workspace,
+                explicit_project=explicit_project,
+            )
+        except (OSError, ValueError):
+            # Resolution reads repository-controlled files (``.git``,
+            # ``.ai-memory.toml``). Falling back to the explicit values below -
+            # and to a fail-closed scope when there are none - keeps a bad
+            # checkout from aborting initialize(), which Hermes cannot recover
+            # from. Only input errors are caught: a logic error must surface.
+            log.warning(
+                "ai-memory: scope resolution failed for %r", self._cwd, exc_info=True
+            )
+            resolved = {}
         # resolve_scope() returns {} for an unusable cwd, so explicit values
         # still have to be applied here: an operator may pin scope without a
         # working directory (the documented CLI path omits cwd).

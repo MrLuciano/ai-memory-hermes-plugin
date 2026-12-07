@@ -27,6 +27,7 @@ def test_legacy_defaults_route_to_nearest_marker(
     (app / "src").mkdir(parents=True)
     # tmp_path is outside $HOME; this checkout root is the walk boundary.
     (root / ".git").mkdir()
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     (root / ".ai-memory.toml").write_text('workspace = "imperio"\nproject = "imperio_2026"\n')
     (app / ".ai-memory.toml").write_text(
         'workspace = "financeiro"\nproject = "socorro_financeiro"\n'

@@ -649,11 +649,31 @@ def _read_marker_text(path: Path) -> str:
         return ""
 
 
+def _is_checkout(directory: Path) -> bool:
+    """Whether *directory* is a checkout root, as git judges it.
+
+    A ``.git`` entry is not proof: a failed ``git init`` or an interrupted
+    clone leaves one behind that git itself refuses (measured: ``$HOME/.git``
+    with only ``hooks/`` and ``info/``). A real git directory holds ``HEAD``;
+    a worktree/submodule ``.git`` file is a ``gitdir:`` pointer.
+    """
+    dotgit = directory / ".git"
+    try:
+        if dotgit.is_dir():
+            return (dotgit / "HEAD").exists()
+        if dotgit.is_file():
+            pointer = dotgit.read_text(encoding="utf-8", errors="replace")
+            return pointer.lstrip().lower().startswith("gitdir:")
+    except OSError:
+        return False
+    return False
+
+
 def _checkout_root(start: Path) -> Path | None:
-    """Nearest ancestor holding a ``.git`` entry (directory *or* file)."""
+    """Nearest ancestor that is a real checkout (``.git`` directory or file)."""
     for directory in (start, *start.parents):
         try:
-            if (directory / ".git").exists():
+            if _is_checkout(directory):
                 return directory
         except OSError:
             continue
@@ -751,7 +771,10 @@ def _git_file_config_path(dotgit: Path, owner: Path) -> Path | None:
         return config
     try:
         common = (gitdir / "commondir").read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
+    except (OSError, ValueError):
+        # A ``gitdir:`` component that is invalid but still resolves (a NUL on
+        # Windows) makes the read raise ValueError, not OSError. An unusable
+        # checkout must not crash initialization.
         return config
     if not common:
         return config
@@ -874,7 +897,7 @@ def _discover_remote_project(start: Path) -> str:
         if not config.is_file():
             return ""
         text = config.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    except (OSError, ValueError):
         return ""
     remotes = _parse_git_config_remotes(text)
     for name in ("upstream", "origin"):

@@ -1,0 +1,51 @@
+# Run the gates AGENTS.md documents: ruff, mypy over the tests, mypy --strict
+# over the plugin source, and pytest with the coverage floor.
+#
+# The repository had no test workflow before this one, which is how an
+# incomplete ValueError fix shipped with two of its own regression tests red:
+# nothing executed them. Windows is in the matrix because the plugin's scope
+# resolution reads `.git` metadata and `.ai-memory.toml` paths, where Windows
+# path semantics differ (a NUL survives `Path.resolve()` there).
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / py${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.10", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Type-check the tests
+        run: uv run mypy tests
+
+      - name: Type-check the plugin source
+        run: uv run python scripts/typecheck_plugin.py
+
+      - name: Test
+        run: uv run pytest --cov --cov-report=term-missing
