@@ -79,7 +79,7 @@ Not adopted yet, from Hermes v0.23.6: the `resumed` init kwarg, `on_turn_start(p
 | 0.2.4 | ai-memory 3.6.7 and Hermes 0.23.6: `register_cli(parser)`, the full marker boundary key set, the `default` workspace, batch acks read on 429, `ingest_key`, forwarded marker routing params, decoded snippets | #24, #25 |
 | 0.3.0 | `pre-compact` checkpoints, canonical page paths, verified writes that keep a pin, scope-labelled recall, tool failures as results (ported from the EmanuelNog fork) | #26, #27, #28, #29 |
 | 0.3.1 | Routing read from the marker the walk found; handoff flag outside `[recovery]`; random `ingest_key`; whole-file mirror for per-entry `on_memory_write`; fenced handoff | #30, #31 |
-| Unreleased | Malformed `.git` metadata no longer aborts initialization on Windows with Python 3.13+; the checkout-root rule kept identical to upstream's; CI on Ubuntu and Windows | #32, #33 |
+| 0.3.2 | Malformed `.git` metadata no longer aborts initialization on Windows with Python 3.13+; the checkout-root rule kept identical to upstream's; CI on Ubuntu and Windows | #32, #33 |
 
 The [changelog](../CHANGELOG.md) has the detail of each.
 

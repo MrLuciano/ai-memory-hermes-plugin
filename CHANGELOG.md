@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.2] — 2026-12-07
+
 ### Fixed (#32, #33)
 
 - Malformed `.git` metadata can no longer abort `initialize()` on Windows with Python 3.13 or newer. There `Path.resolve()` lets a NUL component through and the read that follows raises `ValueError`, which escaped `resolve_scope()` because only `OSError` was caught; `test_malformed_gitdir_line_falls_back_without_crashing` and `test_provider_initializes_with_a_malformed_gitdir` failed on that platform in 0.3.1. The reads of repository-controlled paths now handle `ValueError` too, and `_resolve_scope` falls back to the explicit values — fail-closed when there are none — if resolution raises `OSError` or `ValueError`, since Hermes cannot recover from a provider whose `initialize()` raises; a logic error still surfaces. Thanks to [@smerther-create](https://github.com/smerther-create) ([#32](https://github.com/MrLuciano/ai-memory-hermes-plugin/pull/32)).
