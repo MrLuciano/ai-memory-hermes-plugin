@@ -30,7 +30,7 @@ hermes memory setup
 hermes memory status
 ```
 
-Activation is `hermes memory setup` (which sets `memory.provider`) or `memory.provider: ai-memory` in `config.yaml`. Hermes loads a memory provider from `memory.provider` alone; only an entry in `plugins.disabled` stops it. `hermes plugins enable ai-memory` adds it to the allow-list and clears that entry, so it is optional unless the plugin was disabled (Hermes v0.23.6). `plugins.enabled` does not choose the provider, and the general plugin loader skips `exclusive` plugins. The `hermes ai-memory …` commands exist only while ai-memory is the active provider.
+Activation is `hermes memory setup` (which sets `memory.provider`) or `memory.provider: ai-memory` in `config.yaml`. Hermes loads a memory provider from `memory.provider` alone; only an entry in `plugins.disabled` stops it. `hermes plugins enable ai-memory` adds it to the allow-list and clears that entry, so it is optional unless the plugin was disabled (Hermes v0.23.6 to v1.0.7). `plugins.enabled` does not choose the provider, and the general plugin loader skips `exclusive` plugins. The `hermes ai-memory …` commands exist only while ai-memory is the active provider.
 
 Windows, installing from a clone, pinning a release and updating are covered in [docs/installation.md](docs/installation.md).
 
@@ -277,8 +277,8 @@ tests/
 ## Requirements
 
 - Python 3.10+
-- Hermes Agent **0.23.x** (verified against v0.23.6)
-- ai-memory server **3.x** (verified against v3.6.7), HTTP API on port 49374 by default
+- Hermes Agent **0.23.x–1.0.x** (verified against v0.23.6 and v1.0.7)
+- ai-memory server **3.x** (verified against v3.7.5), HTTP API on port 49374 by default
 - `httpx >= 0.28` in the environment Hermes runs in
 
 What the plugin relies on in each project — routes, response shapes, hook events, marker rules, provider hooks, CLI registration — and how it was brought in line with each upstream release is in [docs/compatibility.md](docs/compatibility.md).

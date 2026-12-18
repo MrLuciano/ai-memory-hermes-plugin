@@ -12,7 +12,7 @@
 #
 # Env vars:
 #   FORCE=true            Skip confirmation prompts (same as -Yes)
-#   HERMES_HOME           Hermes profile directory (default: %USERPROFILE%\.hermes)
+#   HERMES_HOME           Hermes profile directory (default: %LOCALAPPDATA%\hermes)
 #   AI_MEMORY_SERVER_URL  Default for -ServerUrl (default: http://127.0.0.1:49374)
 #   AI_MEMORY_PLUGIN_REF  Release tag to install (same as -Ref)
 #   REPO_TARBALL_URL      Override the download URL (https only; needs REPO_SHA256)
@@ -193,10 +193,11 @@ function Invoke-Preflight {
     }
 
     # 2. Write permissions
-    $checkDir = if (Test-Path (Join-Path $HermesHome "plugins")) {
-        Join-Path $HermesHome "plugins"
-    } else {
-        $HermesHome
+    # plugins\ if it exists, else the nearest existing folder on the way up:
+    # New-Item -Force would create a missing folder, even in a dry run.
+    $checkDir = Join-Path $HermesHome "plugins"
+    while ($checkDir -and -not (Test-Path -LiteralPath $checkDir -PathType Container)) {
+        $checkDir = Split-Path -Parent $checkDir
     }
     try {
         $testFile = Join-Path $checkDir ".ai-memory-write-test"
@@ -285,7 +286,23 @@ if (-not (Test-Path (Join-Path $PluginSrc "__init__.py"))) {
 }
 
 # Resolve HERMES_HOME
-$HermesHome = if ($env:HERMES_HOME) { $env:HERMES_HOME } else { Join-Path $env:USERPROFILE ".hermes" }
+# Hermes' default home on Windows is %LOCALAPPDATA%\hermes (hermes_constants.py,
+# _platform_default_hermes_home, since Hermes 0.22); HERMES_HOME overrides it.
+# Up to plugin 0.3.2 these scripts defaulted to %USERPROFILE%\.hermes, which Hermes
+# never reads by default, so a plugin found only there is reported.
+function Resolve-HermesHome {
+    if ($env:HERMES_HOME) { return $env:HERMES_HOME }
+    $base = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $env:USERPROFILE "AppData\Local" }
+    $current = Join-Path $base "hermes"
+    $legacy = Join-Path $env:USERPROFILE ".hermes"
+    if ((Test-Path -LiteralPath (Join-Path $legacy "plugins\ai-memory")) -and
+        -not (Test-Path -LiteralPath (Join-Path $current "plugins\ai-memory"))) {
+        Write-Warn "Found an old plugin under $legacy, which Hermes does not read unless HERMES_HOME points there."
+        Write-Warn "Installing to $current, Hermes' default home. Remove the old copy with uninstall.ps1 and HERMES_HOME=$legacy."
+    }
+    return $current
+}
+$HermesHome = Resolve-HermesHome
 $PluginDir = Join-Path $HermesHome "plugins\ai-memory"
 $ConfigFile = Join-Path $HermesHome "ai-memory.json"
 

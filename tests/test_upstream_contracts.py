@@ -46,15 +46,20 @@ def test_register_cli_accepts_the_object_hermes_passes() -> None:
         "[retrieval]\ndefault_result_limit = 25\n",
         "[briefing]\ninject_on_subagent_start = true\n",
         "[messaging]\ninbox_notice_on_prompt = true\n",
+        # ai-memory 3.7.0 [workstream] keys (marker.rs:1264-1292 at v3.7.5)
+        '[workstream]\nselect = "latest"\n',
+        "[workstream]\nattach_direct_launches = true\n",
+        "[workstream]\nlease_idle_secs = 600\n",
     ],
 )
 def test_a_boundary_marker_is_not_transparent(tmp_path: Path, marker: str) -> None:
     """A marker that declares any of upstream's boundary keys stops the walk.
 
-    Upstream's declares_more_than_capture (marker.rs:1259-1293) lists ten
-    flag keys; we handled five. A marker using one of the others was
-    transparent to us, so the walk continued to a parent marker - or found
-    nothing and the session fell back to hermes-default.
+    Upstream's declares_more_than_capture (marker.rs:1264-1302 at v3.7.5)
+    lists seven quoted and twelve flag keys; we once handled five. A marker
+    using one of the others was transparent to us, so the walk continued to a
+    parent marker - or found nothing and the session fell back to
+    hermes-default.
     """
     from config import resolve_scope
 

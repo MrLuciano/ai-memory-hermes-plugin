@@ -114,7 +114,7 @@ hermes memory setup               # activate it as the memory provider
 
 ### Provider shows as "none — built-in only"
 
-**Cause:** ai-memory is not the active provider. Hermes only adds an external memory provider when `memory.provider` is set to `ai-memory` in `config.yaml` (`hermes memory setup` writes it). Hermes loads a memory provider from `memory.provider` alone; only an entry in `plugins.disabled` stops it. `hermes plugins enable ai-memory` adds it to the allow-list and clears that entry, so it is optional unless the plugin was disabled (Hermes v0.23.6). `plugins.enabled` does not choose the provider, and the general plugin loader skips `exclusive` plugins.
+**Cause:** ai-memory is not the active provider. Hermes only adds an external memory provider when `memory.provider` is set to `ai-memory` in `config.yaml` (`hermes memory setup` writes it). Hermes loads a memory provider from `memory.provider` alone; only an entry in `plugins.disabled` stops it. `hermes plugins enable ai-memory` adds it to the allow-list and clears that entry, so it is optional unless the plugin was disabled (Hermes v0.23.6 to v1.0.7). `plugins.enabled` does not choose the provider, and the general plugin loader skips `exclusive` plugins.
 
 **Check:**
 ```bash
@@ -227,7 +227,10 @@ curl -sL https://raw.githubusercontent.com/MrLuciano/ai-memory-hermes-plugin/mai
 
 ### Plugin Not Found by Hermes
 
-**Cause:** Plugin directory missing or wrong path.
+**Cause:** Plugin directory missing or wrong path. Two common ones:
+
+- **Windows:** the plugin is in `%USERPROFILE%\.hermes\plugins\ai-memory`, where the Windows scripts of plugin 0.3.2 and earlier put it. Hermes reads `%LOCALAPPDATA%\hermes` unless `HERMES_HOME` is set. Uninstall the old copy with `$env:HERMES_HOME = "$env:USERPROFILE\.hermes"; .\scripts\uninstall.ps1`, clear `HERMES_HOME`, and install again; see [installation](installation.md#prerequisites).
+- **Profiles:** the plugin is in the default home, but Hermes runs another profile (`hermes profile list`). Each profile has its own `plugins/` folder; install with `HERMES_HOME` set to `<default home>/profiles/<name>`.
 
 **Check:**
 ```bash

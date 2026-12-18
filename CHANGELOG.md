@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+Verified against ai-memory 3.7.5 and Hermes Agent 1.0.7; nothing in either breaks the plugin ([compatibility](docs/compatibility.md)).
+
+### Fixed
+
+- **Windows scripts installed where Hermes does not look.** Without `HERMES_HOME`, Hermes on Windows uses `%LOCALAPPDATA%\hermes` (since Hermes 0.22, `hermes_constants.py`); `install.ps1`, `update.ps1` and `uninstall.ps1` defaulted to `%USERPROFILE%\.hermes`, so the plugin was never loaded. They now default to Hermes' folder. `install.ps1` warns about a copy left in the old folder; `update.ps1` and `uninstall.ps1` act on it when it is the only one, and say so.
+- **ai-memory 3.7.0 `[workstream]` marker keys.** `select`, `attach_direct_launches` and `lease_idle_secs` make a marker a settings boundary upstream (`marker.rs:1264-1292`). The plugin treated a `[workstream]`-only marker as capture-only and could take an outer marker's project. They are now boundary keys, with tests.
+- **False warnings in the scripts.** "Hermes process appears to be running" matched any command line containing "hermes", including the script's own path; it now matches only a Hermes executable or a Python process running `hermes_cli`, as Hermes 1.0's launcher does. `install.sh` no longer warns about write permissions when `HERMES_HOME` does not exist yet, and `install.ps1` no longer creates `HERMES_HOME` during a dry run.
+
+### Documentation
+
+- Installation: the Windows default home, Hermes profiles, and moving a plugin out of `%USERPROFILE%\.hermes`. Troubleshooting: "Plugin not found" for both.
+- Compatibility: upstream references at ai-memory v3.7.5 and Hermes v1.0.7; new rows for the `ws_*` routing params (not forwarded: Claude Code only), `notice_callback` (absorbed by `**kwargs`), the gateway's 30 s shutdown wait, Hermes' supported-import list (`tools.memory_tool` is not on it) and the Windows home.
+- Requirements: Hermes 0.23.x–1.0.x, ai-memory 3.x (verified at 3.7.5).
+
 ## [0.3.2] — 2026-12-07
 
 ### Fixed (#32, #33)

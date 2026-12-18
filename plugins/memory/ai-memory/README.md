@@ -2,11 +2,11 @@
 
 Connects Hermes Agent to an [ai-memory](https://github.com/akitaonrails/ai-memory) server for long-term wiki memory: recall before each turn, turn and session capture, a mirror of Hermes' native memory, and search/write tools for the model.
 
-Verified against ai-memory **3.6.7** and Hermes Agent **0.23.6**. Full documentation: <https://github.com/MrLuciano/ai-memory-hermes-plugin>.
+Verified against ai-memory **3.7.5** and Hermes Agent **1.0.7** (and 0.23.6). Full documentation: <https://github.com/MrLuciano/ai-memory-hermes-plugin>.
 
 ## Quick Start
 
-This folder goes in `$HERMES_HOME/plugins/ai-memory`. The [installation guide](https://github.com/MrLuciano/ai-memory-hermes-plugin/blob/main/docs/installation.md) covers the scripts, which download a verified release; by hand:
+This folder goes in `$HERMES_HOME/plugins/ai-memory` (`HERMES_HOME` defaults to `~/.hermes`, or `%LOCALAPPDATA%\hermes` on Windows). The [installation guide](https://github.com/MrLuciano/ai-memory-hermes-plugin/blob/main/docs/installation.md) covers the scripts, which download a verified release; by hand:
 
 ```bash
 mkdir -p "$HERMES_HOME/plugins/ai-memory"
@@ -108,7 +108,7 @@ hermes ai-memory config-set mirror_native_memory memory
 ## Requirements
 
 - Python 3.10+ and `httpx` 0.28+
-- Hermes Agent 0.23.x
+- Hermes Agent 0.23.x–1.0.x
 - an ai-memory 3.x server, local or on the LAN
 
 Troubleshooting: <https://github.com/MrLuciano/ai-memory-hermes-plugin/blob/main/docs/common-problems.md>.

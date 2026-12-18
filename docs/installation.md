@@ -17,8 +17,8 @@ This guide installs the ai-memory memory provider into Hermes Agent, activates i
 
 | Need | Version | Notes |
 |---|---|---|
-| Hermes Agent | 0.23.x (verified against v0.23.6) | with plugin support; see [compatibility](compatibility.md) |
-| ai-memory server | 3.x (verified against v3.6.7) | `ai-memory serve`, by default on `http://127.0.0.1:49374` |
+| Hermes Agent | 0.23.x–1.0.x (verified against v0.23.6 and v1.0.7) | with plugin support; see [compatibility](compatibility.md) |
+| ai-memory server | 3.x (verified against v3.7.5) | `ai-memory serve`, by default on `http://127.0.0.1:49374` |
 | Python | 3.10+ | the interpreter Hermes runs in |
 | `httpx` | 0.28+ | must be importable by Hermes; Hermes reports a missing one but does not install it |
 | Linux/macOS scripts | `bash`, `curl`, `tar`, and `sha256sum` or `shasum` | |
@@ -31,7 +31,11 @@ Start the server first:
 ai-memory serve
 ```
 
-The plugin goes in `$HERMES_HOME/plugins/ai-memory` (`HERMES_HOME` defaults to `~/.hermes`, or `%USERPROFILE%\.hermes` on Windows). Hermes does not find it at `$HERMES_HOME/plugins/memory/ai-memory`; the scripts warn when they see that path.
+The plugin goes in `$HERMES_HOME/plugins/ai-memory`. `HERMES_HOME` defaults to `~/.hermes`, or `%LOCALAPPDATA%\hermes` on Windows, where Hermes keeps it since 0.22. Hermes does not find it at `$HERMES_HOME/plugins/memory/ai-memory`; the scripts warn when they see that path.
+
+**Profiles.** Each Hermes profile has its own home, `<default home>/profiles/<name>` (`hermes profile list` shows them), with its own plugins and `memory.provider`. The scripts install into one home: `HERMES_HOME` if it is set, else the default. To install into a named profile, set `HERMES_HOME` to that profile's folder first.
+
+**Windows, plugin 0.3.2 and earlier.** The Windows scripts used to default to `%USERPROFILE%\.hermes`, which Hermes does not read unless `HERMES_HOME` points there. The current scripts install into `%LOCALAPPDATA%\hermes` and warn when an old copy is left in `%USERPROFILE%\.hermes`. `update.ps1` and `uninstall.ps1` act on that old copy when it is the only one. Remove it with `$env:HERMES_HOME = "$env:USERPROFILE\.hermes"; .\scripts\uninstall.ps1`, then install again without `HERMES_HOME`.
 
 ## Install on Linux or macOS
 
@@ -138,7 +142,7 @@ hermes memory setup               # makes it the memory provider (memory.provide
 hermes plugins enable ai-memory   # optional: clears a plugins.disabled entry
 ```
 
-Activation is `memory.provider: ai-memory` in `config.yaml`, which `hermes memory setup` writes. Hermes loads a memory provider from `memory.provider` alone; only an entry in `plugins.disabled` stops it. `hermes plugins enable ai-memory` adds it to the allow-list and clears that entry, so it is optional unless the plugin was disabled (Hermes v0.23.6). `plugins.enabled` does not choose the provider, and the general plugin loader skips `exclusive` plugins. The `hermes ai-memory …` commands exist only while ai-memory is the active provider. The wizard also asks for each config field; Hermes stores the tokens in its own `.env`, never in `ai-memory.json`. Leave workspace and project blank to route by directory.
+Activation is `memory.provider: ai-memory` in `config.yaml`, which `hermes memory setup` writes. Hermes loads a memory provider from `memory.provider` alone; only an entry in `plugins.disabled` stops it. `hermes plugins enable ai-memory` adds it to the allow-list and clears that entry, so it is optional unless the plugin was disabled (Hermes v0.23.6 to v1.0.7). `plugins.enabled` does not choose the provider, and the general plugin loader skips `exclusive` plugins. The `hermes ai-memory …` commands exist only while ai-memory is the active provider. The wizard also asks for each config field; Hermes stores the tokens in its own `.env`, never in `ai-memory.json`. Leave workspace and project blank to route by directory.
 
 Restart Hermes (or start a new session) after installing or updating.
 
