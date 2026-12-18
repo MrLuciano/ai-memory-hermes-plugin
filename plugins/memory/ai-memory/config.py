@@ -301,6 +301,7 @@ _MARKER_QUOTED_SETTINGS: tuple[str, ...] = (
     "drop_subagent_captures",
     "identity",
     "identity_style",
+    "select",  # [workstream], ai-memory 3.7.0 (#2113)
 )
 _MARKER_FLAG_SETTINGS: tuple[str, ...] = (
     "default_global",
@@ -313,6 +314,10 @@ _MARKER_FLAG_SETTINGS: tuple[str, ...] = (
     "inbox_notice_on_prompt",
     "default_result_limit",
     "min_relevance",
+    # [workstream] attach opt-in, ai-memory 3.7.0 (#2113): marker.rs:1264-1292
+    # at v3.7.5 makes these resolution boundaries, not capture-only keys.
+    "attach_direct_launches",
+    "lease_idle_secs",
 )
 
 

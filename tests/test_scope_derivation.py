@@ -361,6 +361,20 @@ def test_briefing_only_inner_marker_is_a_boundary(fake_home: Path) -> None:
     }
 
 
+def test_workstream_only_inner_marker_is_a_boundary(fake_home: Path) -> None:
+    """ai-memory 3.7.0's [workstream] keys end the walk, as upstream's do."""
+    repo = fake_home / "repo"
+    _marker(repo, 'workspace = "outer"\nproject = "outer-project"\n')
+    for name, text in (
+        ("a", '[workstream]\nselect = "latest"\n'),
+        ("b", "[workstream]\nattach_direct_launches = true\n"),
+        ("c", "[workstream]\nlease_idle_secs = 600\n"),
+    ):
+        nested = repo / name
+        _marker(nested, text)
+        assert marker_scope(str(nested)) == {"project": name}
+
+
 def test_empty_server_key_is_a_settings_boundary(fake_home: Path) -> None:
     """R2: upstream's ``server_selection_in`` returns Some("") for this key.
 
