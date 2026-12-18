@@ -298,7 +298,7 @@ When piped (non-interactive), scripts detect the missing TTY, print a warning, a
 
 | Variable | Used By | Description |
 |---|---|---|
-| `HERMES_HOME` | all scripts | Hermes profile directory (default: `~/.hermes` / `%USERPROFILE%\.hermes`) |
+| `HERMES_HOME` | all scripts | Hermes profile directory (default: `~/.hermes` / `%LOCALAPPDATA%\hermes`) |
 | `AI_MEMORY_SERVER_URL` | install, update | the server the pre-flight check contacts, and the `server_url` written to a new `ai-memory.json` (`install.ps1`: the default for `-ServerUrl`; `update.ps1` writes the default URL instead) |
 | `AI_MEMORY_PLUGIN_REF` | install/update | Release tag to download (default: the latest release) |
 | `REPO_TARBALL_URL` | install/update | Override the download URL; `https://` only, and needs `REPO_SHA256` |
