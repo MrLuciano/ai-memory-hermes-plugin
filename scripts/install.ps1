@@ -193,10 +193,11 @@ function Invoke-Preflight {
     }
 
     # 2. Write permissions
-    $checkDir = if (Test-Path (Join-Path $HermesHome "plugins")) {
-        Join-Path $HermesHome "plugins"
-    } else {
-        $HermesHome
+    # plugins\ if it exists, else the nearest existing folder on the way up:
+    # New-Item -Force would create a missing folder, even in a dry run.
+    $checkDir = Join-Path $HermesHome "plugins"
+    while ($checkDir -and -not (Test-Path -LiteralPath $checkDir -PathType Container)) {
+        $checkDir = Split-Path -Parent $checkDir
     }
     try {
         $testFile = Join-Path $checkDir ".ai-memory-write-test"

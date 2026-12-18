@@ -174,6 +174,27 @@ download_plugin() {
 }
 
 # --- Pre-flight checks ---
+# Whether a Hermes process (CLI, gateway or desktop backend) is running. Only
+# the program itself counts: its executable, or the script an interpreter
+# runs, is named hermes or hermes-gateway, or a Python process runs
+# hermes_cli. Matching
+# "hermes" anywhere in a command line also matched this script's own path,
+# editors and shells in a hermes-named folder.
+hermes_running() {
+  ps -eo pid=,args= 2>/dev/null | awk -v self="$$" '
+    $1 == self { next }
+    {
+      for (i = 2; i <= 3 && i <= NF; i++) {
+        name = $i; sub(/.*\//, "", name)
+        if (name == "hermes" || name == "hermes-gateway") { found = 1 }
+      }
+      # Hermes 1.0 launches python3 -I -c with code that names hermes_cli;
+      # older installs run python -m hermes_cli or a hermes entry script.
+      if ($2 ~ /python[0-9.]*$/ && $0 ~ /hermes_cli/) { found = 1 }
+    }
+    END { exit found ? 0 : 1 }'
+}
+
 preflight() {
   local checks_passed=true
   echo ""
@@ -241,7 +262,7 @@ preflight() {
   fi
 
   # 7. Hermes process
-  if pgrep -f "hermes" >/dev/null 2>&1; then
+  if hermes_running; then
     warn "Hermes process appears to be running."
     info "You will need to restart Hermes after update."
   fi
