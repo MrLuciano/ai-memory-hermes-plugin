@@ -85,7 +85,7 @@ Not adopted yet (available since Hermes v0.23.6 or 1.0): the `resumed` init kwar
 | 0.3.0 | `pre-compact` checkpoints, canonical page paths, verified writes that keep a pin, scope-labelled recall, tool failures as results (ported from the EmanuelNog fork) | #26, #27, #28, #29 |
 | 0.3.1 | Routing read from the marker the walk found; handoff flag outside `[recovery]`; random `ingest_key`; whole-file mirror for per-entry `on_memory_write`; fenced handoff | #30, #31 |
 | 0.3.2 | Malformed `.git` metadata no longer aborts initialization on Windows with Python 3.13+; the checkout-root rule kept identical to upstream's; CI on Ubuntu and Windows | #32, #33 |
-| Unreleased | ai-memory 3.7.5 and Hermes 1.0.7: the `[workstream]` marker keys end the walk; Windows scripts default to `%LOCALAPPDATA%\hermes` | — |
+| 0.3.3 | ai-memory 3.7.5 and Hermes 1.0.7: the `[workstream]` marker keys end the walk; Windows scripts default to `%LOCALAPPDATA%\hermes` | #35 |
 
 The [changelog](../CHANGELOG.md) has the detail of each.
 

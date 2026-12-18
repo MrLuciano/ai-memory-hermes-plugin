@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.3] — 2026-12-18
+
 Verified against ai-memory 3.7.5 and Hermes Agent 1.0.7; nothing in either breaks the plugin ([compatibility](docs/compatibility.md)).
 
 ### Fixed
