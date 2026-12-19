@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Documentation
+
+- **When Hermes 1.0 ends a session.** The gateway runs `on_session_end` 5 minutes after a client such as `hermes -z` leaves without closing, an hour after a messaging chat goes quiet, and at once on `/new`; verified with a live Hermes 1.0.7 run ([guide](docs/guide.md#when-hermes-ends-a-session), [compatibility](docs/compatibility.md)).
+
 ## [0.3.3] — 2026-12-18
 
 Verified against ai-memory 3.7.5 and Hermes Agent 1.0.7; nothing in either breaks the plugin ([compatibility](docs/compatibility.md)).
