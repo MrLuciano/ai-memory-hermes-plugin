@@ -131,6 +131,14 @@ Since Hermes 1.0, the CLI, the TUI and `hermes -z` run their turns in the gatewa
 
 Other agent rebuilds, such as `/model`, keep the session open: the chat continues under the same session id. Lower `sessions.orphan_end_grace_s` in Hermes' `config.yaml` if one-shot runs should hand off sooner; `0` means such sessions are never ended.
 
+**Context compression also ends the session, briefly.** Hermes calls `on_session_end` each time it compresses a long chat (`agent/conversation_compression.py`), so the plugin sends `session-end` mid-chat. With the default `compression.in_place: true` the chat keeps its session id:
+
+1. ai-memory closes the session and writes its page and a handoff that cover only the chat so far.
+2. The next turn reopens the same session.
+3. When the chat really ends, the handoff is replaced by one that covers the whole chat.
+
+You end up with one session and one handoff. Until the real end, the open handoff covers only the part before the compression, and `memory_handoff_list` flags the reopened session as newer work. With `compression.in_place: false`, each compression starts a new session id and the plugin follows it, so each part becomes its own ai-memory session.
+
 ### Memory Mirroring (`on_memory_write`)
 
 When Hermes writes to a built-in native memory store — `MEMORY.md` (the project's) or `USER.md` (the cross-project user profile):
