@@ -117,6 +117,20 @@ Hermes calls `on_session_end` and then immediately `shutdown_all()`, and its own
 
 If a close is ever lost (server down at that moment), `ai-memory finalize-session --agent hermes` posts the same event afterwards.
 
+#### When Hermes ends a session
+
+Since Hermes 1.0, the CLI, the TUI and `hermes -z` run their turns in the gateway, and the gateway decides when a session ends. Until it does, ai-memory counts the session as unfinished, with no `sessions/<id>.md` page or handoff yet, so a session started in the meantime will not see that handoff. Verified against Hermes 1.0.7:
+
+| What happens | When `on_session_end` runs |
+|---|---|
+| The client exits without closing the session, as `hermes -z` does | after `sessions.orphan_end_grace_s`, default **300 s** |
+| The TUI closes the session, or you send `/new` | at once |
+| A messaging chat goes quiet | when its agent is evicted after `agent.agent_cache.idle_ttl_secs`, default **3600 s** |
+| The agent cache is full or short of memory | at that eviction |
+| The gateway stops | during shutdown |
+
+Other agent rebuilds, such as `/model`, keep the session open: the chat continues under the same session id. Lower `sessions.orphan_end_grace_s` in Hermes' `config.yaml` if one-shot runs should hand off sooner; `0` means such sessions are never ended.
+
 ### Memory Mirroring (`on_memory_write`)
 
 When Hermes writes to a built-in native memory store — `MEMORY.md` (the project's) or `USER.md` (the cross-project user profile):
