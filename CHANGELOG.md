@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Documentation
+
+- **Context compression and session end.** Hermes ends the memory session at every compression; with in-place compression ai-memory reopens the same session on the next turn and replaces the early handoff when the chat really ends. Checked against Hermes 1.0.7 and ai-memory 3.7.5 ([guide](docs/guide.md#when-hermes-ends-a-session), [compatibility](docs/compatibility.md)).
+
 ## [0.3.4] — 2026-12-18
 
 ### Changed
