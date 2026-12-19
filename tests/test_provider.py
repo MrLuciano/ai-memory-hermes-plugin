@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 from client import SESSION_END_TIMEOUT
 from config import AiMemoryConfig
-from provider import AiMemoryProvider
+from provider import AiMemoryProvider, _status_summary
 
 
 @pytest.fixture
@@ -121,6 +121,64 @@ def test_handle_tool_call_status(provider: AiMemoryProvider) -> None:
     provider._client.status = MagicMock(return_value={"ok": True, "pages": 10})
     result = json.loads(provider.handle_tool_call("ai_memory_status", {}))
     assert result["ok"] is True
+
+
+_FULL_STATUS_REPORT: dict[str, Any] = {
+    # ai-memory 3.7.5 /admin/status, trimmed to the shapes that matter here.
+    "version": "3.7.5",
+    "data_dir": "/data",
+    "bind": "0.0.0.0:49374",
+    "db_path": "/data/db/ai-memory.sqlite",
+    "counts": {"pages_latest": 487, "pages_all": 900, "sessions": 120, "observations": 5000},
+    "derived": {"pages_rows": 900, "embedding_triples": [{"provider": "x"}]},
+    "storage": {"database_bytes": 123456789, "data_dir_free_bytes": 1},
+    "providers": {
+        "llm": {
+            "status": "error",
+            "provider": "openai-compatible",
+            "last_error_message": "502 from https://llm.internal.example/v1/chat",
+        },
+        "llm_workloads": [{"workload": "consolidate", "calls": 9}] * 10,
+        "embedding": {"status": "ok", "model": "nomic-embed-text"},
+    },
+    "spool": {"pending": 3, "capacity": 10000},
+    "capture_mode": "full",
+    "ingest": {"accepted": 10, "dropped_unauthorized": 0},
+}
+
+
+def test_status_tool_returns_a_summary_not_the_server_report(
+    provider: AiMemoryProvider,
+) -> None:
+    provider._client.status = MagicMock(return_value=_FULL_STATUS_REPORT)
+    raw = provider.handle_tool_call("ai_memory_status", {})
+    assert json.loads(raw) == {
+        "ok": True,
+        "version": "3.7.5",
+        "counts": {"pages_latest": 487, "pages_all": 900, "sessions": 120, "observations": 5000},
+        "capture_mode": "full",
+        "llm": "error",
+        "embedding": "ok",
+        "spool_pending": 3,
+    }
+    for leaked in ("/data", "49374", "https://", "llm.internal", "llm_workloads", "nomic"):
+        assert leaked not in raw
+
+
+def test_status_summary_keeps_what_an_older_server_reports() -> None:
+    assert _status_summary({"version": "3.2.0", "ok": True, "pages": 10}) == {"version": "3.2.0"}
+    assert _status_summary(["not", "a", "dict"]) == {}
+    assert _status_summary(None) == {}
+
+
+def test_status_summary_drops_fields_of_the_wrong_type() -> None:
+    assert _status_summary({
+        "version": 3,
+        "counts": {"pages_latest": "487", "sessions": True, "observations": 7},
+        "capture_mode": ["full"],
+        "providers": {"llm": "ok", "embedding": {"status": None}},
+        "spool": {"pending": False},
+    }) == {"counts": {"observations": 7}}
 
 
 def test_handle_tool_call_returns_json_string(provider: AiMemoryProvider) -> None:

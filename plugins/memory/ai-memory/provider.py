@@ -139,6 +139,50 @@ class _OperationContext:
         return {"workspace": self.workspace, "project": self.project}
 
 
+_STATUS_COUNT_KEYS = ("pages_latest", "pages_all", "sessions", "observations")
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _status_summary(report: Any) -> dict[str, Any]:
+    """The part of ``/admin/status`` the model needs: version, counts, health.
+
+    The full report (ai-memory 3.7.5: about 11 KB) carries server paths, the
+    bind address, per-workload LLM statistics and provider error messages that
+    can hold URLs. None of it helps the model and all of it costs tokens, so
+    only allow-listed fields pass; a field an older server lacks, or one of the
+    wrong type, is left out. ``hermes ai-memory status`` keeps the full report.
+    """
+    if not isinstance(report, dict):
+        return {}
+    summary: dict[str, Any] = {}
+    version = report.get("version")
+    if isinstance(version, str):
+        summary["version"] = version
+    counts = report.get("counts")
+    if isinstance(counts, dict):
+        kept = {k: counts[k] for k in _STATUS_COUNT_KEYS if _is_int(counts.get(k))}
+        if kept:
+            summary["counts"] = kept
+    capture_mode = report.get("capture_mode")
+    if isinstance(capture_mode, str):
+        summary["capture_mode"] = capture_mode
+    providers = report.get("providers")
+    if isinstance(providers, dict):
+        for name in ("llm", "embedding"):
+            entry = providers.get(name)
+            state = entry.get("status") if isinstance(entry, dict) else None
+            if isinstance(state, str):
+                summary[name] = state
+    spool = report.get("spool")
+    pending = spool.get("pending") if isinstance(spool, dict) else None
+    if _is_int(pending):
+        summary["spool_pending"] = pending
+    return summary
+
+
 class AiMemoryProvider(MemoryProvider):
     def __init__(
         self,
@@ -1490,4 +1534,4 @@ class AiMemoryProvider(MemoryProvider):
         except Exception as exc:
             log.warning("ai-memory status failed (%s)", type(exc).__name__)
             return self._failure_from(exc, client)
-        return {"ok": True, **status} if isinstance(status, dict) else {"ok": True}
+        return {"ok": True, **_status_summary(status)}
