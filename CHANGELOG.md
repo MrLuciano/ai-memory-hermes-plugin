@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **`ai_memory_status` returns a summary.** The tool passed the model the server's whole `/admin/status` report, about 11 KB on ai-memory 3.7.5, including server paths, the bind address and provider error messages that can contain URLs. It now returns `version`, the page and session counts, `capture_mode`, the LLM and embedding status and the pending spool count. `hermes ai-memory status` still prints the full report.
+
 ### Documentation
 
 - **When Hermes 1.0 ends a session.** The gateway runs `on_session_end` 5 minutes after a client such as `hermes -z` leaves without closing, an hour after a messaging chat goes quiet, and at once on `/new`; verified with a live Hermes 1.0.7 run ([guide](docs/guide.md#when-hermes-ends-a-session), [compatibility](docs/compatibility.md)).

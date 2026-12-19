@@ -196,6 +196,16 @@ Paths under `_rules/` and `hermes-memory/` are refused unless `allow_protected_w
 }
 ```
 
+It returns a short summary of the server's `/admin/status` report, not the report itself:
+
+```json
+{"ok": true, "version": "3.7.5",
+ "counts": {"pages_latest": 487, "pages_all": 900, "sessions": 120, "observations": 5000},
+ "capture_mode": "full", "llm": "ok", "embedding": "ok", "spool_pending": 0}
+```
+
+The full report on ai-memory 3.7.5 is about 11 KB, and it holds server paths, the bind address and provider error messages that can contain URLs, which the model has no use for. Only these fields pass; one an older server does not report is left out. `hermes ai-memory status` still prints the full report.
+
 ### When the store cannot answer
 
 The tools return a result instead of raising, so the model sees whether trying again can help:
@@ -213,7 +223,7 @@ The tools return a result instead of raising, so the model sees whether trying a
 - An empty `ai_memory_search` query is refused locally, without a request. `ai_memory_search` failures also carry `"results": []`.
 - Invalid input is refused before any request, with `retry: false` and `unavailable: false`: a non-string `body`, a protected path, an unknown tool name.
 - A write the server answered without confirming a page is a failure with `retry: true`.
-- A successful `ai_memory_status` result carries `ok: true` alongside the server's report.
+- A successful `ai_memory_status` result carries `ok: true` alongside the status summary.
 
 ### Untrusted memory in the prompt
 
