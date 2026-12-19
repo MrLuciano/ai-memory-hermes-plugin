@@ -1,5 +1,5 @@
 name: ai-memory
-version: 0.3.3
+version: 0.3.4
 description: "ai-memory wiki-backed long-term memory provider"
 kind: exclusive
 python_dependencies:

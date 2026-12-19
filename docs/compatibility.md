@@ -87,6 +87,7 @@ Not adopted yet (available since Hermes v0.23.6 or 1.0): the `resumed` init kwar
 | 0.3.1 | Routing read from the marker the walk found; handoff flag outside `[recovery]`; random `ingest_key`; whole-file mirror for per-entry `on_memory_write`; fenced handoff | #30, #31 |
 | 0.3.2 | Malformed `.git` metadata no longer aborts initialization on Windows with Python 3.13+; the checkout-root rule kept identical to upstream's; CI on Ubuntu and Windows | #32, #33 |
 | 0.3.3 | ai-memory 3.7.5 and Hermes 1.0.7: the `[workstream]` marker keys end the walk; Windows scripts default to `%LOCALAPPDATA%\hermes` | #35 |
+| 0.3.4 | When Hermes 1.0's gateway calls `on_session_end` (300 s after a client leaves without closing, 1 h idle, `/new`, shutdown), from a live 1.0.7 run | #36 |
 
 The [changelog](../CHANGELOG.md) has the detail of each.
 

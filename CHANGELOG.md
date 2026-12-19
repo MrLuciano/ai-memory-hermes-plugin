@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.4] — 2026-12-18
+
 ### Changed
 
 - **`ai_memory_status` returns a summary.** The tool passed the model the server's whole `/admin/status` report, about 11 KB on ai-memory 3.7.5, including server paths, the bind address and provider error messages that can contain URLs. It now returns `version`, the page and session counts, `capture_mode`, the LLM and embedding status and the pending spool count. `hermes ai-memory status` still prints the full report.
